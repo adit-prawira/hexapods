@@ -4,12 +4,12 @@
 class Clock {
 public:
   explicit Clock(double timestep) : timestep_(timestep) {}
-  void togglePause() { is_paused_ = !is_paused_; }
+  void togglePause() { isPaused_ = !isPaused_; }
 
-  bool is_paused() const { return is_paused_; }
+  bool isPaused() const { return isPaused_; }
 
-  // Feed real elapsed seconds, returning how many stpes are due.
-  // Stalls are clampd so a frozen frame can never fast-forwards physics.
+  // Feed real elapsed seconds, returning how many steps are due.
+  // Stalls are clamped so a frozen frame can never fast-forward physics.
   uint64_t advance(double seconds);
 
   void startEpoch() { unsimulatedTime_ = 0.0; }
@@ -17,7 +17,7 @@ public:
 
 private:
   double timestep_;
-  bool is_paused_ = false;
+  bool isPaused_ = false;
 
   double unsimulatedTime_ = 0.0;
 };

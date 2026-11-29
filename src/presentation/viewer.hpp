@@ -22,11 +22,21 @@ public:
   uint64_t run();
 
 private:
-  void handleKeys();
+  void handlePauseCommand();
+  void handleResetCommand();
+  void handleSwitchGaitCommand();
+  void handleSwitchPoseCommand();
+
   void updateCamera();
   void stepWorld(double frameSeconds);
+
   void draw();
   void drawHud();
+  void drawStatistics();
+  void drawActuatorToggle();
+  void drawParametersSliders();
+  void drawGaitSelector();
+  void drawPoseButtons();
 
   World& world_;
   Clock& clock_;

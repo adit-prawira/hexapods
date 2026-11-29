@@ -90,7 +90,11 @@ uint64_t Viewer::run() {
     ImGui_ImplOpenGL2_NewFrame();
     ImGui::NewFrame();
 
-    handleKeys();
+    handlePauseCommand();
+    handleResetCommand();
+    handleSwitchGaitCommand();
+    handleSwitchPoseCommand();
+
     updateCamera();
 
     const double now = glfwGetTime();
@@ -106,13 +110,15 @@ uint64_t Viewer::run() {
   return totalSteps_;
 }
 
-void Viewer::handleKeys() {
+void Viewer::handlePauseCommand() {
   const bool pauseKeyDown = glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS;
   if (pauseKeyDown && !pauseKeyWasDown_)
     clock_.togglePause();
 
   pauseKeyWasDown_ = pauseKeyDown;
+}
 
+void Viewer::handleResetCommand() {
   const bool resetKeyDown = glfwGetKey(window_, GLFW_KEY_R) == GLFW_PRESS;
   if (resetKeyDown && !resetKeyWasDown_) {
     world_.reset();
@@ -121,9 +127,10 @@ void Viewer::handleKeys() {
     clock_.startEpoch();
     journal_.append({0, InputEvent::Type::Reset, "reset"});
   }
-
   resetKeyWasDown_ = resetKeyDown;
+}
 
+void Viewer::handleSwitchGaitCommand() {
   const bool gaitKeyDown = glfwGetKey(window_, GLFW_KEY_G) == GLFW_PRESS;
   if (gaitKeyDown && !gaitKeyWasDown_) {
     GaitParameters& parameters = control_.gaitParameters();
@@ -131,7 +138,9 @@ void Viewer::handleKeys() {
     journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(parameters.gait)});
   }
   gaitKeyWasDown_ = gaitKeyDown;
+}
 
+void Viewer::handleSwitchPoseCommand() {
   const bool poseKeyDown = glfwGetKey(window_, GLFW_KEY_O) == GLFW_PRESS;
 
   if (poseKeyDown && !poseKeyWasDown_) {
@@ -204,12 +213,22 @@ void Viewer::draw() {
 }
 
 void Viewer::drawHud() {
-  const ImGuiIO& io = ImGui::GetIO();
-  constexpr double kRadiansToDegree = 180 / M_PI;
-
   ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_Once);
   ImGui::SetNextWindowBgAlpha(0.85f);
   ImGui::Begin("hexapods", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
+  drawStatistics();
+  drawActuatorToggle();
+  drawParametersSliders();
+  drawGaitSelector();
+  drawPoseButtons();
+
+  ImGui::End();
+}
+
+void Viewer::drawStatistics() {
+  const ImGuiIO& io = ImGui::GetIO();
+  constexpr double kRadiansToDegree = 180 / M_PI;
 
   ImGui::Text("fps %.0f", io.Framerate);
   ImGui::Text("steps %llu", static_cast<unsigned long long>(world_.stepIndex()));
@@ -217,7 +236,9 @@ void Viewer::drawHud() {
   ImGui::Text("trunk pitch: %+.1f deg", world_.trunkPitch() * kRadiansToDegree);
   ImGui::Text("trunk height: %.3f", world_.trunkHeight());
   ImGui::Text("distance: %.2f m", world_.traveledDistance());
+}
 
+void Viewer::drawActuatorToggle() {
   bool isActuatorEnabled = world_.isActuationEnabled();
   if (ImGui::Checkbox("Enable Actuator", &isActuatorEnabled)) {
     if (isActuatorEnabled)
@@ -227,7 +248,9 @@ void Viewer::drawHud() {
     std::string label = isActuatorEnabled ? "Actuator ON" : "Actuator OFF";
     journal_.append({world_.stepIndex(), InputEvent::Type::Toggle, label});
   }
+}
 
+void Viewer::drawParametersSliders() {
   GaitParameters& parameters = control_.gaitParameters();
   const auto slider = [&](const char* name, const char* key, double& parameter, float minimum, float maximum, const char* format) {
     float value = static_cast<float>(parameter);
@@ -242,7 +265,10 @@ void Viewer::drawHud() {
 
   slider("Turn Rate", "turnRate", parameters.turnRate, -1.5f, 1.5f, "%.2f rad/s");
   slider("Speed", "speed", parameters.speed, 0.25f, 3.0f, "%.2fx");
+}
 
+void Viewer::drawGaitSelector() {
+  GaitParameters& parameters = control_.gaitParameters();
   const auto gaitButton = [&](const char* label, GaitParameters::Gait gait) {
     const bool isActive = parameters.gait == gait;
     if (isActive)
@@ -263,7 +289,9 @@ void Viewer::drawHud() {
   ImGui::SameLine();
 
   gaitButton("Wave", GaitParameters::Gait::Wave);
+}
 
+void Viewer::drawPoseButtons() {
   const bool sitCommanded = control_.isSitCommanded();
   if (sitCommanded)
     ImGui::BeginDisabled();
@@ -284,6 +312,4 @@ void Viewer::drawHud() {
   }
   if (!sitCommanded)
     ImGui::EndDisabled();
-
-  ImGui::End();
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "world/world.hpp"
 #include <mujoco/mujoco.h>
 
 class Camera {
@@ -8,7 +9,7 @@ public:
   void frameModel(const mjModel& model) {
     mjv_defaultCamera(&camera_);
     camera_.type = mjCAMERA_FREE;
-    for (int axis = 0; axis < 3; ++axis) {
+    for (int axis = 0; axis < kSpatialDimensions; ++axis) {
       camera_.lookat[axis] = model.stat.center[axis];
     }
     camera_.distance = 1.6 * model.stat.extent;

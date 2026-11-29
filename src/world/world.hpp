@@ -3,6 +3,9 @@
 #include <mujoco/mujoco.h>
 #include <string>
 
+// MuJoCo position arrays store x, y, z per body or geom — one stride of 3.
+inline constexpr int kSpatialDimensions = 3;
+
 class World {
 public:
   explicit World(const std::string& modelPath);
@@ -23,7 +26,7 @@ public:
   // Apply all forces (mjDSBL_ACTUATION)
   void enableActuation();
 
-  // Removes all forces, so the robot answer only to gravity and contact
+  // Removes all forces, so the robot answers only to gravity and contact
   void disabledActuation();
 
   bool isActuationEnabled() const;
@@ -37,10 +40,10 @@ public:
   double maxJointTrackingError() const; // worst |qpos - ctrl|, radians (value for safety metric and evaluation)
   double trunkPitch() const;            // leg-0-side elevation, radians
   double trunkHeight() const;           // trunk center above the floor, meters
-  double traveledDistance() const;      // trunk displacmeent along the +x-axis since spawn/reset (meters)
+  double traveledDistance() const;      // trunk displacement along the +x-axis since spawn/reset (meters)
 private:
   // Throws when model has no trunk. Trunk observation can only be asked
-  // of a wolrd that has one
+  // of a world that has one
   void checkTrunkRequirement() const;
   mjModel* model_ = nullptr;
   mjData* data_ = nullptr;
