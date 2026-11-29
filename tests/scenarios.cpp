@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -15,6 +16,62 @@
 #include "world/world.hpp"
 
 namespace {
+
+// The teleop interpreter shared by the gates: it turns journaled Key and
+// DriveMode events into the same commands the viewer produces. Key payloads
+// are "<key>press"/"<key>release" and DriveMode payloads are "manual"/
+// "automatic" — the exact tokens the viewer journals. Q turns left (negative
+// turnRate), E turns right; a mode switch clears the held set because the
+// viewer re-edges held keys as fresh presses on every switch.
+struct TeleopHeldKeys {
+  bool forward = false;
+  bool backward = false;
+  bool left = false;
+  bool right = false;
+  bool turnLeft = false;
+  bool turnRight = false;
+};
+
+constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held, the viewer's command
+
+void recomputeTeleopCommands(Control& control, const TeleopHeldKeys& heldKeys) {
+  GaitParameters& parameters = control.gaitParameters();
+  parameters.forward = (heldKeys.forward ? 1.0 : 0.0) - (heldKeys.backward ? 1.0 : 0.0);
+  parameters.lateral = (heldKeys.left ? 1.0 : 0.0) - (heldKeys.right ? 1.0 : 0.0);
+  parameters.turnRate = (heldKeys.turnRight ? kTeleopTurnRate : 0.0) - (heldKeys.turnLeft ? kTeleopTurnRate : 0.0);
+}
+
+void applyTeleopEvent(Control& control, TeleopHeldKeys& heldKeys, const InputEvent& event) {
+  if (event.type == InputEvent::Type::DriveMode) {
+    if (event.payload == "manual")
+      control.useManualDriveMode();
+    else if (event.payload == "automatic")
+      control.useAutomaticDriveMode();
+    heldKeys = TeleopHeldKeys{};
+    return;
+  }
+  if (event.type != InputEvent::Type::Key)
+    return;
+
+  const std::string& payload = event.payload;
+  const bool isPress = payload.size() > 5 && payload.compare(payload.size() - 5, 5, "press") == 0;
+  const std::string key = payload.substr(0, payload.size() - (isPress ? 5 : 7));
+  if (key == "w")
+    heldKeys.forward = isPress;
+  else if (key == "s")
+    heldKeys.backward = isPress;
+  else if (key == "a")
+    heldKeys.left = isPress;
+  else if (key == "d")
+    heldKeys.right = isPress;
+  else if (key == "q")
+    heldKeys.turnLeft = isPress;
+  else if (key == "e")
+    heldKeys.turnRight = isPress;
+
+  if (control.isManual())
+    recomputeTeleopCommands(control, heldKeys);
+}
 
 // Given the dev scene and 500 steps of gravity, then drop_box falls from its
 // 1.2 m start to below 0.3 m. The threshold comes from physics first
@@ -224,7 +281,8 @@ bool scenarioThroughput(const std::string& modelPath, uint64_t /*seed*/) {
 // both worlds identical (a pure lockstep gate cannot tell the inputs did
 // nothing). Values sit inside the slider ranges; same-stamp events exercise
 // last-wins. The session includes a turnRate change, a gait switch, a speed
-// change, and a sit/stand cycle so every viewer input is proven replay-exact.
+// change, a sit/stand cycle, and a manual teleop segment (drive mode switch,
+// forward/strafe/turn keys) so every viewer input is proven replay-exact.
 // The run is long enough for the boundary switch to land AND for both pose
 // transitions to complete: sit at 200 adopts at a cycle boundary <= 400 and
 // settles <= 900; stand at 1200 settles <= 1700, leaving 800 steps of resumed
@@ -232,10 +290,25 @@ bool scenarioThroughput(const std::string& modelPath, uint64_t /*seed*/) {
 // bit equality.
 bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) {
   const std::vector<InputEvent> sliderSession{
-      {100, InputEvent::Type::Slider, "frequency 2.5"},     {100, InputEvent::Type::Slider, "stride 0.14"},   {200, InputEvent::Type::Pose, "sit"},
-      {300, InputEvent::Type::Slider, "stanceHeight 0.12"}, {500, InputEvent::Type::Slider, "frequency 1.0"}, {600, InputEvent::Type::Gait, "ripple"},
-      {700, InputEvent::Type::Slider, "stride 0.05"},       {700, InputEvent::Type::Slider, "frequency 2.0"}, {800, InputEvent::Type::Slider, "turnRate 1.0"},
-      {900, InputEvent::Type::Slider, "speed 2.0"},         {1200, InputEvent::Type::Pose, "stand"},
+      {100, InputEvent::Type::Slider, "frequency 2.5"},
+      {100, InputEvent::Type::Slider, "stride 0.14"},
+      {200, InputEvent::Type::Pose, "sit"},
+      {300, InputEvent::Type::Slider, "stanceHeight 0.12"},
+      {500, InputEvent::Type::Slider, "frequency 1.0"},
+      {600, InputEvent::Type::Gait, "ripple"},
+      {700, InputEvent::Type::Slider, "stride 0.05"},
+      {700, InputEvent::Type::Slider, "frequency 2.0"},
+      {800, InputEvent::Type::Slider, "turnRate 1.0"},
+      {900, InputEvent::Type::Slider, "speed 2.0"},
+      {1200, InputEvent::Type::Pose, "stand"},
+      {1800, InputEvent::Type::DriveMode, "manual"},
+      {1850, InputEvent::Type::Key, "wpress"},
+      {2000, InputEvent::Type::Key, "wrelease"},
+      {2050, InputEvent::Type::Key, "apress"},
+      {2200, InputEvent::Type::Key, "arelease"},
+      {2250, InputEvent::Type::Key, "qpress"},
+      {2400, InputEvent::Type::Key, "qrelease"},
+      {2450, InputEvent::Type::DriveMode, "automatic"},
   };
   constexpr int stepCount = 2500;
 
@@ -251,7 +324,10 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
 
   // Apply the session at the effect-step: when stepIndex() == stamp, before
   // the update() that consumes it — the same convention the viewer stamps by.
-  const auto applySession = [&](Control& control, int step) {
+  // Held-key state is per-world: each world interprets its own key stream.
+  TeleopHeldKeys firstHeldKeys;
+  TeleopHeldKeys secondHeldKeys;
+  const auto applySession = [&](Control& control, TeleopHeldKeys& heldKeys, int step) {
     for (const InputEvent& event : sliderSession) {
       if (event.stepIndex != static_cast<uint64_t>(step))
         continue;
@@ -274,6 +350,12 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
           control.stand();
         continue;
       }
+      // Key and DriveMode payloads are space-less tokens too — interpret
+      // them with the shared teleop interpreter before the "key value" parse.
+      if (event.type == InputEvent::Type::Key || event.type == InputEvent::Type::DriveMode) {
+        applyTeleopEvent(control, heldKeys, event);
+        continue;
+      }
       const auto separator = event.payload.find(' ');
       const std::string key = event.payload.substr(0, separator);
       const double value = std::stod(event.payload.substr(separator + 1));
@@ -291,8 +373,8 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
   };
 
   for (int step = 0; step < stepCount; ++step) {
-    applySession(firstControl, step);
-    applySession(secondControl, step);
+    applySession(firstControl, firstHeldKeys, step);
+    applySession(secondControl, secondHeldKeys, step);
     firstControl.update();
     secondControl.update();
     baselineControl.update();
@@ -312,8 +394,8 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
     return false;
   }
 
-  std::printf("slider-determinism: given the same scripted input session (sliders, turn rate, gait switch, speed, sit/stand) "
-              "applied at effect-steps into two worlds walking %dx in lockstep, then state streams are "
+  std::printf("slider-determinism: given the same scripted input session (sliders, turn rate, gait switch, speed, sit/stand, "
+              "teleop keys, drive mode) applied at effect-steps into two worlds walking %dx in lockstep, then state streams are "
               "bit-identical and differ from the no-events baseline: PASS\n",
               stepCount);
   return true;
@@ -665,6 +747,176 @@ bool scenarioSitStand(const std::string& modelPath, uint64_t /*seed*/) {
   return passed;
 }
 
+// Given the hexapod driven through a square course in manual mode — four
+// forward legs with left turns between them, then a strafe out-and-back, a
+// reverse leg, and a final left turn at speed 2.0 (scripted DriveMode/Key/
+// Slider events in the exact format the viewer journals) — then it never
+// falls (trunk >= 0.10 m every step, the stand gate's geometric band), the
+// square actually happens (the four forward legs total >= 1.5 m; nominal
+// walking covers ~0.55 m per 2 s leg, so theory is ~2.2 m and 1.5 is a wide
+// margin; each turn yaws 60..120 degrees around the commanded 90), it returns
+// near its start (final displacement <= 1.0 m; open-loop headings and leg
+// lengths drift, a closed square is still roughly a closed square), strafing
+// works both ways (the left leg gains >= 0.10 m lateral, the right leg loses
+// >= 0.10 m; projection theory gives ~0.28 m per 2 s leg and scuffing eats
+// roughly half, so the 3 s legs clear 0.10 with room), reverse works
+// (>= 0.10 m backward), the speed-2 turn still yaws 40..130 degrees over its
+// 2.6 s window (the decoupled-turn claim: commanded is ~220 degrees over the
+// window and foot slip at double cadence costs most of it, but the turn must
+// still happen; a speed-coupled regression yaws ~330 degrees here, a
+// dead turn 0 — both outside the band), and the final hash DIFFERS
+// from a key-less manual baseline (the false-positive leg: ignored key events
+// would leave both worlds marching in place identically). Thresholds are
+// geometry and commanded values, not code outputs.
+bool scenarioSquareCourse(const std::string& modelPath, uint64_t /*seed*/) {
+  const std::vector<InputEvent> courseSession{
+      {2000, InputEvent::Type::DriveMode, "manual"}, {2100, InputEvent::Type::Key, "wpress"},        {3100, InputEvent::Type::Key, "wrelease"},
+      {3200, InputEvent::Type::Key, "qpress"},       {3850, InputEvent::Type::Key, "qrelease"},      {3950, InputEvent::Type::Key, "wpress"},
+      {4950, InputEvent::Type::Key, "wrelease"},     {5050, InputEvent::Type::Key, "qpress"},        {5700, InputEvent::Type::Key, "qrelease"},
+      {5800, InputEvent::Type::Key, "wpress"},       {6800, InputEvent::Type::Key, "wrelease"},      {6900, InputEvent::Type::Key, "qpress"},
+      {7550, InputEvent::Type::Key, "qrelease"},     {7650, InputEvent::Type::Key, "wpress"},        {8650, InputEvent::Type::Key, "wrelease"},
+      {8750, InputEvent::Type::Key, "qpress"},       {9400, InputEvent::Type::Key, "qrelease"},      {9500, InputEvent::Type::Key, "apress"},
+      {11000, InputEvent::Type::Key, "arelease"},    {11100, InputEvent::Type::Key, "dpress"},       {12600, InputEvent::Type::Key, "drelease"},
+      {12700, InputEvent::Type::Key, "spress"},      {13450, InputEvent::Type::Key, "srelease"},     {13550, InputEvent::Type::Key, "wpress"},
+      {14300, InputEvent::Type::Key, "wrelease"},    {14400, InputEvent::Type::Slider, "speed 2.0"}, {14500, InputEvent::Type::Key, "qpress"},
+      {15800, InputEvent::Type::Key, "qrelease"},    {15900, InputEvent::Type::Slider, "speed 1.0"},
+  };
+  // The baseline lives in manual mode with the same speed changes but no
+  // keys: it marches in place. Ignored key events would make the session
+  // world identical to it — that is what the hash leg catches.
+  const std::vector<InputEvent> baselineSession{
+      {2000, InputEvent::Type::DriveMode, "manual"},
+      {14400, InputEvent::Type::Slider, "speed 2.0"},
+      {15900, InputEvent::Type::Slider, "speed 1.0"},
+  };
+
+  World world(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  baselineControl.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s stand-up transient, stand-gate precedent
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    baselineWorld.step();
+  }
+
+  control.startWalking();
+  baselineControl.startWalking();
+
+  const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  const auto trunkX = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody]; };
+  const auto trunkY = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody + 1]; };
+  const auto trunkYaw = [&]() {
+    const mjtNum* quaternion = &world.data().xquat[4 * trunkBody];
+    const double qw = quaternion[0];
+    const double qx = quaternion[1];
+    const double qy = quaternion[2];
+    const double qz = quaternion[3];
+    return std::atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
+  };
+
+  // Snapshots at the leg boundaries: position and unwrapped yaw, taken before
+  // the boundary step's events land (the speed-range snapshot precedent).
+  struct CourseSnapshot {
+    double x;
+    double y;
+    double yaw;
+  };
+  const std::vector<uint64_t> boundarySteps{2100, 3200, 3950, 5050, 5800, 6900, 7650, 8750, 9500, 11000, 12700, 13550, 14500, 15900};
+  std::map<uint64_t, CourseSnapshot> snapshots;
+
+  TeleopHeldKeys heldKeys;
+  TeleopHeldKeys baselineHeldKeys;
+  const auto applySession = [&](Control& sessionControl, TeleopHeldKeys& sessionHeldKeys, const std::vector<InputEvent>& session, uint64_t stepIndex) {
+    for (const InputEvent& event : session) {
+      if (event.stepIndex != stepIndex)
+        continue;
+      if (event.type == InputEvent::Type::Key || event.type == InputEvent::Type::DriveMode) {
+        applyTeleopEvent(sessionControl, sessionHeldKeys, event);
+        continue;
+      }
+      const auto separator = event.payload.find(' ');
+      const double value = std::stod(event.payload.substr(separator + 1));
+      sessionControl.gaitParameters().speed = value;
+    }
+  };
+
+  constexpr int courseSteps = 15000; // steps 2000..16999: the full course
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double minForwardTotal = 1.5;
+  constexpr double minTurnYaw = 60.0 * std::numbers::pi / 180.0;
+  constexpr double maxTurnYaw = 120.0 * std::numbers::pi / 180.0;
+  constexpr double minFastTurnYaw = 40.0 * std::numbers::pi / 180.0;
+  constexpr double maxFastTurnYaw = 130.0 * std::numbers::pi / 180.0;
+  constexpr double maxClosureDisplacement = 1.0;
+  constexpr double minStrafeDisplacement = 0.10;
+  constexpr double minReverseDisplacement = 0.10;
+
+  double lowestTrunkHeight = 2.0;
+  double accumulatedYaw = 0.0;
+  double previousYaw = trunkYaw();
+
+  for (int step = 0; step < courseSteps; ++step) {
+    const uint64_t stepIndex = world.stepIndex();
+
+    const double yaw = trunkYaw();
+    double yawDelta = yaw - previousYaw;
+    if (yawDelta > std::numbers::pi)
+      yawDelta -= 2.0 * std::numbers::pi;
+    if (yawDelta < -std::numbers::pi)
+      yawDelta += 2.0 * std::numbers::pi;
+    accumulatedYaw += yawDelta;
+    previousYaw = yaw;
+
+    if (std::find(boundarySteps.begin(), boundarySteps.end(), stepIndex) != boundarySteps.end())
+      snapshots[stepIndex] = CourseSnapshot{trunkX(), trunkY(), accumulatedYaw};
+
+    applySession(control, heldKeys, courseSession, stepIndex);
+    applySession(baselineControl, baselineHeldKeys, baselineSession, stepIndex);
+    control.update();
+    baselineControl.update();
+    world.step();
+    baselineWorld.step();
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+  }
+
+  const auto legDistance = [&](uint64_t fromStep, uint64_t toStep) { return std::hypot(snapshots[toStep].x - snapshots[fromStep].x, snapshots[toStep].y - snapshots[fromStep].y); };
+  const auto turnYaw = [&](uint64_t fromStep, uint64_t toStep) { return snapshots[toStep].yaw - snapshots[fromStep].yaw; };
+  const auto yawInBand = [&](double yaw) { return yaw >= minTurnYaw && yaw <= maxTurnYaw; };
+  const auto fastYawInBand = [&](double yaw) { return yaw >= minFastTurnYaw && yaw <= maxFastTurnYaw; };
+
+  const double forwardTotal = legDistance(2100, 3200) + legDistance(3950, 5050) + legDistance(5800, 6900) + legDistance(7650, 8750);
+  const double turn1Yaw = turnYaw(3200, 3950);
+  const double turn2Yaw = turnYaw(5050, 5800);
+  const double turn3Yaw = turnYaw(6900, 7650);
+  const double turn4Yaw = turnYaw(8750, 9500);
+  const double strafeLeftDisplacement = snapshots[11000].y - snapshots[9500].y;
+  const double strafeRightDisplacement = snapshots[12700].y - snapshots[11000].y;
+  const double reverseDisplacement = snapshots[12700].x - snapshots[13550].x;
+  const double fastTurnYaw = turnYaw(14500, 15900);
+  const double closureDisplacement = std::hypot(trunkX() - snapshots[2100].x, trunkY() - snapshots[2100].y);
+
+  const uint64_t sessionHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const bool passed = lowestTrunkHeight >= minTrunkHeight && forwardTotal >= minForwardTotal && yawInBand(turn1Yaw) && yawInBand(turn2Yaw) && yawInBand(turn3Yaw) &&
+                      yawInBand(turn4Yaw) && closureDisplacement <= maxClosureDisplacement && strafeLeftDisplacement >= minStrafeDisplacement &&
+                      strafeRightDisplacement <= -minStrafeDisplacement && reverseDisplacement >= minReverseDisplacement && fastYawInBand(fastTurnYaw) &&
+                      sessionHash != baselineHash;
+  std::printf("square-course: given a manual-mode square driven by scripted keys, then lowest trunk %.3f m (need >= 0.100), "
+              "%.2f m across four forward legs (need >= 1.50), turns %.0f/%.0f/%.0f/%.0f deg (each need 60..120), "
+              "closure %.2f m (need <= 1.00), strafe %+.2f/%+.2f m (need >= +0.10 / <= -0.10), "
+              "reverse %.2f m (need >= 0.10), speed-2 turn %.0f deg (need 40..130), "
+              "state hash differs from key-less manual baseline: %s\n",
+              lowestTrunkHeight, forwardTotal, turn1Yaw * 180.0 / std::numbers::pi, turn2Yaw * 180.0 / std::numbers::pi, turn3Yaw * 180.0 / std::numbers::pi,
+              turn4Yaw * 180.0 / std::numbers::pi, closureDisplacement, strafeLeftDisplacement, strafeRightDisplacement, reverseDisplacement,
+              fastTurnYaw * 180.0 / std::numbers::pi, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
 // Self-registration: the gates exist in the suite because this initializer
 // runs at startup, before main.
 const bool registered = [] {
@@ -679,6 +931,7 @@ const bool registered = [] {
   verification::registerScenario("turn-360", &scenarioTurn360);
   verification::registerScenario("speed-range", &scenarioSpeedRange);
   verification::registerScenario("sit-stand", &scenarioSitStand);
+  verification::registerScenario("square-course", &scenarioSquareCourse);
   return true;
 }();
 

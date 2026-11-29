@@ -22,6 +22,7 @@ test: build
 	$(BUILD_DIR)/hexapods --scenario turn-360
 	$(BUILD_DIR)/hexapods --scenario speed-range
 	$(BUILD_DIR)/hexapods --scenario sit-stand
+	$(BUILD_DIR)/hexapods --scenario square-course
 	@echo "all scenario gates passed"
 
 format:

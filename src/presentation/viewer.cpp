@@ -26,6 +26,9 @@ const char* gaitToken(GaitParameters::Gait gait) {
   }
   return "tripod";
 }
+
+constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held
+
 } // namespace
 
 struct WindowState {
@@ -94,6 +97,8 @@ uint64_t Viewer::run() {
     handleResetCommand();
     handleSwitchGaitCommand();
     handleSwitchPoseCommand();
+    handleSwitchDriveModeCommand();
+    handleTeleopKeys();
 
     updateCamera();
 
@@ -153,6 +158,57 @@ void Viewer::handleSwitchPoseCommand() {
     }
   }
   poseKeyWasDown_ = poseKeyDown;
+}
+
+void Viewer::handleSwitchDriveModeCommand() {
+  const bool modeKeyDown = glfwGetKey(window_, GLFW_KEY_M) == GLFW_PRESS;
+  if (modeKeyDown && !driveModeKeyWasDown_)
+    toggleDriveMode();
+  driveModeKeyWasDown_ = modeKeyDown;
+}
+
+void Viewer::toggleDriveMode() {
+  if (control_.isAutomatic())
+    control_.useManualDriveMode();
+  else
+    control_.useAutomaticDriveMode();
+  journal_.append({world_.stepIndex(), InputEvent::Type::DriveMode, control_.driveMode().toString()});
+
+  forwardKeyWasDown_ = false;
+  backwardKeyWasDown_ = false;
+  leftKeyWasDown_ = false;
+  rightKeyWasDown_ = false;
+  turnLeftKeyWasDown_ = false;
+  turnRightKeyWasDown_ = false;
+}
+
+void Viewer::handleTeleopKeys() {
+  const auto keyEdge = [&](int glfwKey, const char* token, bool& wasDown) {
+    const bool isDown = glfwGetKey(window_, glfwKey) == GLFW_PRESS;
+    const bool keyStateChanged = isDown != wasDown;
+    if (keyStateChanged && control_.isManual()) {
+      const std::string payload = std::string(token) + (isDown ? "press" : "release");
+      journal_.append({world_.stepIndex(), InputEvent::Type::Key, payload});
+    }
+    wasDown = isDown;
+  };
+
+  keyEdge(GLFW_KEY_W, "w", forwardKeyWasDown_);
+  keyEdge(GLFW_KEY_S, "s", backwardKeyWasDown_);
+  keyEdge(GLFW_KEY_A, "a", leftKeyWasDown_);
+  keyEdge(GLFW_KEY_D, "d", rightKeyWasDown_);
+  keyEdge(GLFW_KEY_Q, "q", turnLeftKeyWasDown_);
+  keyEdge(GLFW_KEY_E, "e", turnRightKeyWasDown_);
+
+  if (control_.isManual())
+    applyTeleopCommands();
+}
+
+void Viewer::applyTeleopCommands() {
+  GaitParameters& parameters = control_.gaitParameters();
+  parameters.forward = (forwardKeyWasDown_ ? 1.0 : 0.0) - (backwardKeyWasDown_ ? 1.0 : 0.0);
+  parameters.lateral = (leftKeyWasDown_ ? 1.0 : 0.0) - (rightKeyWasDown_ ? 1.0 : 0.0);
+  parameters.turnRate = (turnRightKeyWasDown_ ? kTeleopTurnRate : 0.0) - (turnLeftKeyWasDown_ ? kTeleopTurnRate : 0.0);
 }
 
 void Viewer::updateCamera() {
@@ -222,6 +278,7 @@ void Viewer::drawHud() {
   drawParametersSliders();
   drawGaitSelector();
   drawPoseButtons();
+  drawDriveModeButton();
 
   ImGui::End();
 }
@@ -263,7 +320,16 @@ void Viewer::drawParametersSliders() {
   slider("Stride", "stride", parameters.stride, 0.0f, 0.17f, "%.3f m");
   slider("Stance Height", "stanceHeight", parameters.stanceHeight, 0.10f, 0.17f, "%.3f m");
 
+  const bool isManual = control_.isManual();
+
+  if (isManual)
+    ImGui::BeginDisabled();
+
   slider("Turn Rate", "turnRate", parameters.turnRate, -1.5f, 1.5f, "%.2f rad/s");
+
+  if (isManual)
+    ImGui::EndDisabled();
+
   slider("Speed", "speed", parameters.speed, 0.25f, 3.0f, "%.2fx");
 }
 
@@ -312,4 +378,10 @@ void Viewer::drawPoseButtons() {
   }
   if (!sitCommanded)
     ImGui::EndDisabled();
+}
+
+void Viewer::drawDriveModeButton() {
+  const std::string label = control_.isManual() ? "Mode: Manual (M)" : "Mode: Automatic (M)";
+  if (ImGui::Button(label.c_str()))
+    toggleDriveMode();
 }
