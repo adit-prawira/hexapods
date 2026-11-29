@@ -26,8 +26,13 @@ private:
   void handleResetCommand();
   void handleSwitchGaitCommand();
   void handleSwitchPoseCommand();
+  void handleSwitchDriveModeCommand();
+  void handleTeleopKeys();
 
   void updateCamera();
+  void toggleDriveMode();
+  void applyTeleopCommands();
+
   void stepWorld(double frameSeconds);
 
   void draw();
@@ -37,6 +42,7 @@ private:
   void drawParametersSliders();
   void drawGaitSelector();
   void drawPoseButtons();
+  void drawDriveModeButton();
 
   World& world_;
   Clock& clock_;
@@ -54,6 +60,14 @@ private:
   bool resetKeyWasDown_ = false;
   bool gaitKeyWasDown_ = false;
   bool poseKeyWasDown_ = false;
+  bool driveModeKeyWasDown_ = false;
+  bool forwardKeyWasDown_ = false;
+  bool backwardKeyWasDown_ = false;
+  bool leftKeyWasDown_ = false;
+  bool rightKeyWasDown_ = false;
+
+  bool turnLeftKeyWasDown_ = false;
+  bool turnRightKeyWasDown_ = false;
 
   double previousMouseX_ = 0.0;
   double previousMouseY_ = 0.0;

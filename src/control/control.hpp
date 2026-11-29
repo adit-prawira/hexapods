@@ -1,6 +1,9 @@
 #pragma once
 #include "world/world.hpp"
+#include <array>
 #include <mujoco/mjmodel.h>
+#include <string>
+#include <string_view>
 
 struct GaitParameters {
   enum class Gait { Tripod, Ripple, Wave };
@@ -10,12 +13,32 @@ struct GaitParameters {
   double stanceHeight = 0.16; // trunk height while walking, meters
   double speed = 1.0;         // frequency multiplier; 1.0 = nominal
   double turnRate = 0.0;      // rad/s
+  double forward = 0.0;       // manual drive, +1 forward, -1 backward (this will be ignored when automatic is on)
+  double lateral = 0.0;       // manual drive, +1 left, -1 right (this will be ignored when automatic is on)
   Gait gait = Gait::Tripod;   // Ripple/Wave back to Tripod
 };
 
 class Control {
 public:
   enum class Pose { Sit, Stand };
+  struct DriveMode {
+    enum Enum { Automatic, Manual };
+
+    Enum value = Automatic;
+    constexpr DriveMode() = default;
+    constexpr DriveMode(Enum v) noexcept : value(v) {}
+    constexpr operator Enum() const noexcept { return value; }
+
+    const std::string toString() const noexcept {
+      switch (value) {
+      case Automatic:
+        return "automatic";
+      case Manual:
+        return "manual";
+      }
+      return "unknown";
+    }
+  };
 
   explicit Control(World& world);
 
@@ -27,6 +50,13 @@ public:
   void sit();
   void stand();
   bool isSitCommanded() const;
+
+  DriveMode driveMode() const { return driveMode_; }
+
+  bool isManual() const { return driveMode_ == DriveMode::Manual; }
+  bool isAutomatic() const { return driveMode_ == DriveMode::Automatic; }
+  void useAutomaticDriveMode();
+  void useManualDriveMode();
 
   void update();
   GaitParameters& gaitParameters() { return parameters_; }
@@ -45,6 +75,8 @@ private:
   double calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const;
   double calculateFemurTargetAngle(const double& heightScale) const;
   double calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const;
+
+  double calculateCommandedStride(int legId) const;
 
   static constexpr int kLegCount = 6;
   static constexpr int kLegJointCount = 3;
@@ -65,6 +97,7 @@ private:
 
   World& world_;
   GaitParameters parameters_;
+  DriveMode driveMode_ = DriveMode::Automatic;
 
   bool isWalking_ = false;
   double gaitPhase_ = 0.0;
@@ -79,4 +112,5 @@ private:
   std::array<double, kLegCount> sideSign_;
   std::array<double, kLegCount> coxaLimit_;
   std::array<double, kLegCount> footReach_;
+  std::array<double, kLegCount> lateralPush_;
 };

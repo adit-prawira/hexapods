@@ -9,6 +9,7 @@
 #include <mujoco/mujoco.h>
 #include <numbers>
 #include <stdexcept>
+#include <sys/types.h>
 
 namespace {
 struct JointTarget {
@@ -60,6 +61,7 @@ Control::Control(World& world) : world_(world) {
     mjtNum mountForwardWorld[kSpatialDimensions] = {0, 0, 0};
     mju_rotVecQuat(mountForwardWorld, mountForward, &world_.data().xquat[4 * legBodyId]);
     sweepSign_[legId] = mountForwardWorld[1] > 0.0 ? -1.0 : 1.0;
+    lateralPush_[legId] = sweepSign_[legId] * mountForwardWorld[0];
 
     // stance reach: horizontal coxa-axis-to-foot distance in the stand pose.
     const double coxaLength = world_.model().body_pos[kSpatialDimensions * femurBodyId];
@@ -128,6 +130,20 @@ void Control::stand() {
 }
 
 bool Control::isSitCommanded() const { return pendingSit_ || isSitting_ || isTransitioningTo(Pose::Sit); }
+
+void Control::useAutomaticDriveMode() {
+  driveMode_ = DriveMode::Automatic;
+  parameters_.forward = 0.0;
+  parameters_.lateral = 0.0;
+  parameters_.turnRate = 0.0;
+}
+
+void Control::useManualDriveMode() {
+  driveMode_ = DriveMode::Manual;
+  parameters_.forward = 0.0;
+  parameters_.lateral = 0.0;
+  parameters_.turnRate = 0.0;
+}
 
 void Control::update() {
   if (poseTransition_) {
@@ -269,7 +285,8 @@ void Control::adoptNewGait() {
 
 double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const {
   const double turnStride = footReach_[legId] * parameters_.turnRate / (parameters_.frequency * parameters_.speed);
-  const double effectiveStride = parameters_.stride + sideSign_[legId] * turnStride;
+  const double commandedStride = calculateCommandedStride(legId);
+  const double effectiveStride = commandedStride + sideSign_[legId] * turnStride;
   const double strideLimit = 2 * footReach_[legId] * std::sin(coxaLimit_[legId]);
   const double peakCoxaAngleForStride = std::asin(std::clamp(effectiveStride, -strideLimit, strideLimit) / (2 * footReach_[legId]));
   const double coxaSweep = sweepSign_[legId] * peakCoxaAngleForStride;
@@ -280,6 +297,18 @@ double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, cons
   };
   const double swingProgress = (legPhase - dutyFactor) / (1.0 - dutyFactor);
   return -coxaSweep * std::cos(std::numbers::pi * swingProgress);
+}
+double Control::calculateCommandedStride(int legId) const {
+  if (isAutomatic())
+    return parameters_.stride;
+  double forward = parameters_.forward;
+  double lateral = parameters_.lateral;
+  const double commandLength = std::hypot(forward, lateral);
+  if (commandLength > 1.0) {
+    forward /= commandLength;
+    lateral /= commandLength;
+  }
+  return parameters_.stride * (forward + lateral * lateralPush_[legId]);
 }
 
 double Control::calculateFemurTargetAngle(const double& heightScale) const { return kStandFemur * heightScale; }
