@@ -2,6 +2,7 @@
 #include "control/control.hpp"
 #include "events/journal.hpp"
 #include "presentation/camera.hpp"
+#include "presentation/keyboard.hpp"
 #include "session/clock.hpp"
 #include "world/world.hpp"
 #include <GLFW/glfw3.h>
@@ -29,6 +30,9 @@ private:
   void handleSwitchDriveModeCommand();
   void handleTeleopKeys();
 
+  void commandGait(GaitParameters::Gait gait);
+  void switchPose();
+
   void updateCamera();
   void toggleDriveMode();
   void applyTeleopCommands();
@@ -49,25 +53,13 @@ private:
   Journal& journal_;
   Control& control_;
   Camera camera_;
+  Keyboard keyboard_;
   GLFWwindow* window_ = nullptr;
   std::unique_ptr<WindowState> windowState_;
   mjvOption option_{};
   mjvPerturb perturb_{};
   mjvScene scene_{};
   mjrContext context_{};
-
-  bool pauseKeyWasDown_ = false;
-  bool resetKeyWasDown_ = false;
-  bool gaitKeyWasDown_ = false;
-  bool poseKeyWasDown_ = false;
-  bool driveModeKeyWasDown_ = false;
-  bool forwardKeyWasDown_ = false;
-  bool backwardKeyWasDown_ = false;
-  bool leftKeyWasDown_ = false;
-  bool rightKeyWasDown_ = false;
-
-  bool turnLeftKeyWasDown_ = false;
-  bool turnRightKeyWasDown_ = false;
 
   double previousMouseX_ = 0.0;
   double previousMouseY_ = 0.0;
