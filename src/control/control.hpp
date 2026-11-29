@@ -1,5 +1,6 @@
 #pragma once
 #include "world/world.hpp"
+#include <mujoco/mjmodel.h>
 
 struct GaitParameters {
   enum class Gait { Tripod, Ripple, Wave };
@@ -32,6 +33,12 @@ public:
   void resetGaitParameters() { parameters_ = GaitParameters{}; }
 
 private:
+  int findLegBodyIdBy(const mjModel& model, int legId) const;
+  int findFemurBodyIdBy(const mjModel& model, int legId) const;
+  int findTibiaBodyIdBy(const mjModel& model, int legId) const;
+  int findFootGeometryIdBy(const mjModel& model, int legId) const;
+  int findCoxaActuatorIdBy(const mjModel& model, int legId) const;
+
   void adoptNewGait();
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
 
@@ -52,7 +59,7 @@ private:
 
   void beginPoseTransition(Pose destination);
   void advancePoseTransition();
-  void captureCurrentTargets(std::array<double, kLegCount * 3>& targets) const;
+  void captureCurrentTargets(std::array<double, kLegCount * kLegJointCount>& targets) const;
   bool isTransitioningTo(Pose target) const;
   bool isInterruptingAnotherTransition() const;
 

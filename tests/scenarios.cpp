@@ -29,12 +29,12 @@ bool scenarioSmoke(const std::string& modelPath, uint64_t /*seed*/) {
     return false;
   }
 
-  const double startZ = world.data().xpos[3 * dropBoxBody + 2];
+  const double startZ = world.data().xpos[kSpatialDimensions * dropBoxBody + 2];
   constexpr int stepCount = 500; // 1.0 s of simulated time at dt = 0.002
   for (int step = 0; step < stepCount; ++step) {
     world.step();
   }
-  const double endZ = world.data().xpos[3 * dropBoxBody + 2];
+  const double endZ = world.data().xpos[kSpatialDimensions * dropBoxBody + 2];
 
   const bool passed = endZ < startZ && endZ < 0.3;
   std::printf("smoke: given the dev scene and %d steps of gravity, "
@@ -151,7 +151,7 @@ bool scenarioWalk5m(const std::string& modelPath, uint64_t /*seed*/) {
   }
 
   const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
-  const double startLateral = world.data().xpos[3 * trunkBody + 1];
+  const double startLateral = world.data().xpos[kSpatialDimensions * trunkBody + 1];
   const double startDistance = world.traveledDistance();
 
   control.startWalking();
@@ -173,7 +173,7 @@ bool scenarioWalk5m(const std::string& modelPath, uint64_t /*seed*/) {
     ++stepsWalked;
 
     distanceCovered = world.traveledDistance() - startDistance;
-    worstLateralDrift = std::max(worstLateralDrift, std::abs(world.data().xpos[3 * trunkBody + 1] - startLateral));
+    worstLateralDrift = std::max(worstLateralDrift, std::abs(world.data().xpos[kSpatialDimensions * trunkBody + 1] - startLateral));
     lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
 
     if (distanceCovered >= targetDistance)
@@ -420,8 +420,8 @@ bool scenarioTurn360(const std::string& modelPath, uint64_t /*seed*/) {
   control.gaitParameters().turnRate = 1.5; // rad/s, the full slider range
 
   const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
-  const double startX = world.data().xpos[3 * trunkBody];
-  const double startY = world.data().xpos[3 * trunkBody + 1];
+  const double startX = world.data().xpos[kSpatialDimensions * trunkBody];
+  const double startY = world.data().xpos[kSpatialDimensions * trunkBody + 1];
 
   const auto trunkYaw = [&]() {
     const mjtNum* quaternion = &world.data().xquat[4 * trunkBody];
@@ -458,8 +458,8 @@ bool scenarioTurn360(const std::string& modelPath, uint64_t /*seed*/) {
     previousYaw = yaw;
 
     lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
-    const double deltaX = world.data().xpos[3 * trunkBody] - startX;
-    const double deltaY = world.data().xpos[3 * trunkBody + 1] - startY;
+    const double deltaX = world.data().xpos[kSpatialDimensions * trunkBody] - startX;
+    const double deltaY = world.data().xpos[kSpatialDimensions * trunkBody + 1] - startY;
     worstDisplacement = std::max(worstDisplacement, std::hypot(deltaX, deltaY));
 
     if (std::abs(accumulatedYaw) >= fullTurn)

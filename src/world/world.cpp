@@ -22,7 +22,7 @@ World::World(const std::string& modelPath) {
   // a trunk simply cannot be resolved
   trunkBodyId_ = mj_name2id(model_, mjOBJ_BODY, "trunk");
   if (trunkBodyId_ >= 0)
-    startTrunkXPosition_ = data_->xpos[3 * trunkBodyId_];
+    startTrunkXPosition_ = data_->xpos[kSpatialDimensions * trunkBodyId_];
 }
 
 World::~World() {
@@ -43,7 +43,7 @@ void World::reset() {
   mj_forward(model_, data_);
   stepIndex_ = 0;
   if (trunkBodyId_ >= 0)
-    startTrunkXPosition_ = data_->xpos[3 * trunkBodyId_];
+    startTrunkXPosition_ = data_->xpos[kSpatialDimensions * trunkBodyId_];
 }
 
 void World::enableActuation() { model_->opt.disableflags &= ~mjDSBL_ACTUATION; }
@@ -54,17 +54,17 @@ bool World::isActuationEnabled() const { return (model_->opt.disableflags & mjDS
 
 void World::setActuatorTarget(const std::string& actuatorName, double target) {
   const int actuator = mj_name2id(model_, mjOBJ_ACTUATOR, actuatorName.c_str());
-  bool is_found = actuator >= 0;
-  if (!is_found)
-    throw std::runtime_error("no actuatore named '" + actuatorName + "' in model");
+  bool isFound = actuator >= 0;
+  if (!isFound)
+    throw std::runtime_error("no actuator named '" + actuatorName + "' in model");
 
   data_->ctrl[actuator] = target;
 }
 
 double World::maxJointTrackingError() const {
   double worst = 0.0;
-  auto total_actuators = model_->nu;
-  for (int actuator = 0; actuator < total_actuators; ++actuator) {
+  auto totalActuators = model_->nu;
+  for (int actuator = 0; actuator < totalActuators; ++actuator) {
     const int joint = model_->actuator_trnid[2 * actuator];
     const int qpositionAddress = model_->jnt_qposadr[joint];
     const double error = std::abs(data_->qpos[qpositionAddress] - data_->ctrl[actuator]);
@@ -75,20 +75,20 @@ double World::maxJointTrackingError() const {
 
 double World::trunkPitch() const {
   checkTrunkRequirement();
-  const mjtNum forward[3] = {1, 0, 0};
-  mjtNum forwardWorld[3] = {0, 0, 0};
+  const mjtNum forward[kSpatialDimensions] = {1, 0, 0};
+  mjtNum forwardWorld[kSpatialDimensions] = {0, 0, 0};
   mju_rotVecQuat(forwardWorld, forward, &data_->xquat[4 * trunkBodyId_]);
   return std::asin(std::clamp(forwardWorld[2], -1.0, 1.0));
 }
 
 double World::trunkHeight() const {
   checkTrunkRequirement();
-  return data_->xpos[3 * trunkBodyId_ + 2];
+  return data_->xpos[kSpatialDimensions * trunkBodyId_ + 2];
 }
 
 double World::traveledDistance() const {
   checkTrunkRequirement();
-  return data_->xpos[3 * trunkBodyId_] - startTrunkXPosition_;
+  return data_->xpos[kSpatialDimensions * trunkBodyId_] - startTrunkXPosition_;
 }
 
 void World::checkTrunkRequirement() const {

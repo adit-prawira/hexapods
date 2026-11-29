@@ -2,7 +2,7 @@
 #include <cstdint>
 
 uint64_t Clock::advance(double seconds) {
-  if (is_paused_) {
+  if (isPaused_) {
     unsimulatedTime_ = 0.0;
     return 0;
   }

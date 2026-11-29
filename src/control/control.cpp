@@ -1,10 +1,10 @@
 #include "control/control.hpp"
-#include "events/input_event.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mujoco.h>
 #include <numbers>
@@ -30,8 +30,8 @@ constexpr double kSitTibia = 0.84;
 constexpr JointTarget kSitPose[]{{"coxa", kSitCoxa}, {"femur", kSitFemur}, {"tibia", kSitTibia}};
 constexpr double kPoseTransitionSeconds = 1.0;
 
-constexpr double kSwingLift = 0.6;           // lower-lweg fold at mid-swing (radians)
-constexpr double kNominalStandHeight = 0.16; // trunk height of the sxtand pose
+constexpr double kSwingLift = 0.6;           // lower-leg fold at mid-swing (radians)
+constexpr double kNominalStandHeight = 0.16; // trunk height of the stand pose
 
 constexpr double kGaitOffset[3][6] = {{0.0, 0.5, 0.0, 0.5, 0.0, 0.5}, {0.0, 1.0 / 3, 2.0 / 3, 2.0 / 3, 1.0 / 3, 0.0}, {0.0, 1.0 / 6, 2.0 / 6, 3.0 / 6, 4.0 / 6, 5.0 / 6}};
 
@@ -40,44 +40,31 @@ constexpr double kGaitDuty[3] = {0.5, 2.0 / 3, 5.0 / 6};
 
 Control::Control(World& world) : world_(world) {
   for (int legId = 0; legId < kLegCount; ++legId) {
-    char legName[16];
-    std::snprintf(legName, sizeof(legName), "leg%d", legId);
-    const int legBody = mj_name2id(&world_.model(), mjOBJ_BODY, legName);
+    const int legBodyId = findLegBodyIdBy(world_.model(), legId);
+    const int femurBodyId = findFemurBodyIdBy(world_.model(), legId);
+    const int tibiaBodyId = findTibiaBodyIdBy(world_.model(), legId);
+    const int footGeometryId = findFootGeometryIdBy(world_.model(), legId);
 
-    char femurName[16];
-    std::snprintf(femurName, sizeof(femurName), "leg%d_femur", legId);
-    const int femurBody = mj_name2id(&world_.model(), mjOBJ_BODY, femurName);
-
-    char tibiaName[16];
-    std::snprintf(tibiaName, sizeof(tibiaName), "leg%d_tibia", legId);
-    const int tibiaBody = mj_name2id(&world_.model(), mjOBJ_BODY, tibiaName);
-
-    char footName[16];
-    std::snprintf(footName, sizeof(footName), "leg%d_foot", legId);
-    const int footGeometry = mj_name2id(&world_.model(), mjOBJ_GEOM, footName);
-
-    bool is_missing_body_component = legBody < 0 || femurBody < 0 || tibiaBody < 0 || footGeometry < 0;
-    if (is_missing_body_component)
+    bool isMissingBodyComponent = legBodyId < 0 || femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0;
+    if (isMissingBodyComponent)
       throw std::runtime_error("model is missing some leg bodies or feet component");
 
-    char coxaActuatorName[32];
-    std::snprintf(coxaActuatorName, sizeof(coxaActuatorName), "leg%d_coxa", legId);
-    const int coxaActuator = mj_name2id(&world_.model(), mjOBJ_ACTUATOR, coxaActuatorName);
+    const int coxaActuator = findCoxaActuatorIdBy(world_.model(), legId);
     if (coxaActuator < 0)
       throw std::runtime_error("model is missing a coxa actuator");
     coxaLimit_[legId] = world_.model().actuator_ctrlrange[2 * coxaActuator + 1];
-    sideSign_[legId] = world_.model().body_pos[3 * legBody + 1] > 0.0 ? 1.0 : -1.0;
+    sideSign_[legId] = world_.model().body_pos[kSpatialDimensions * legBodyId + 1] > 0.0 ? 1.0 : -1.0;
 
     // mount direction at spawn;
-    const mjtNum mountForward[3] = {1, 0, 0};
-    mjtNum mountForwardWorld[3] = {0, 0, 0};
-    mju_rotVecQuat(mountForwardWorld, mountForward, &world_.data().xquat[4 * legBody]);
+    const mjtNum mountForward[kSpatialDimensions] = {1, 0, 0};
+    mjtNum mountForwardWorld[kSpatialDimensions] = {0, 0, 0};
+    mju_rotVecQuat(mountForwardWorld, mountForward, &world_.data().xquat[4 * legBodyId]);
     sweepSign_[legId] = mountForwardWorld[1] > 0.0 ? -1.0 : 1.0;
 
-    // stance reach: horizonal coxa-axis-to-foot distance in the stand pose.
-    const double coxaLength = world_.model().body_pos[3 * femurBody];
-    const double femurLength = world_.model().body_pos[3 * tibiaBody];
-    const double tibiaLength = world_.model().geom_pos[3 * footGeometry];
+    // stance reach: horizontal coxa-axis-to-foot distance in the stand pose.
+    const double coxaLength = world_.model().body_pos[kSpatialDimensions * femurBodyId];
+    const double femurLength = world_.model().body_pos[kSpatialDimensions * tibiaBodyId];
+    const double tibiaLength = world_.model().geom_pos[kSpatialDimensions * footGeometryId];
 
     footReach_[legId] = coxaLength + femurLength * std::cos(kStandFemur) + tibiaLength * std::cos(kStandFemur + kStandTibia);
   }
@@ -188,6 +175,8 @@ bool Control::isTransitioningTo(Pose target) const { return poseTransition_.has_
 bool Control::isInterruptingAnotherTransition() const { return poseTransition_.has_value(); }
 
 void Control::beginPoseTransition(Pose destination) {
+  static_assert(std::size(kStandPose) == kLegJointCount, "stand pose must cover every leg joint");
+  static_assert(std::size(kSitPose) == kLegJointCount, "sit pose must cover every leg joint");
   pendingSit_ = false;
   const JointTarget* destinationPose = (destination == Pose::Sit) ? kSitPose : kStandPose;
   PoseTransition transition;
@@ -197,7 +186,7 @@ void Control::beginPoseTransition(Pose destination) {
 
   for (int legId = 0; legId < kLegCount; ++legId) {
     for (int jointIndex = 0; jointIndex < kLegJointCount; ++jointIndex) {
-      transition.endTargets[legId * 3 + jointIndex] = destinationPose[jointIndex].target;
+      transition.endTargets[legId * kLegJointCount + jointIndex] = destinationPose[jointIndex].target;
     }
   }
   isWalking_ = false;
@@ -241,6 +230,36 @@ void Control::captureCurrentTargets(std::array<double, kLegCount * kLegJointCoun
       targets[legId * kLegJointCount + jointIndex] = world_.data().ctrl[actuatorId];
     }
   }
+}
+
+int Control::findLegBodyIdBy(const mjModel& model, int legId) const {
+  char legName[16];
+  std::snprintf(legName, sizeof(legName), "leg%d", legId);
+  return mj_name2id(&model, mjOBJ_BODY, legName);
+}
+
+int Control::findFemurBodyIdBy(const mjModel& model, int legId) const {
+  char femurName[16];
+  std::snprintf(femurName, sizeof(femurName), "leg%d_femur", legId);
+  return mj_name2id(&model, mjOBJ_BODY, femurName);
+}
+
+int Control::findTibiaBodyIdBy(const mjModel& model, int legId) const {
+  char tibiaName[16];
+  std::snprintf(tibiaName, sizeof(tibiaName), "leg%d_tibia", legId);
+  return mj_name2id(&model, mjOBJ_BODY, tibiaName);
+}
+
+int Control::findFootGeometryIdBy(const mjModel& model, int legId) const {
+  char footName[16];
+  std::snprintf(footName, sizeof(footName), "leg%d_foot", legId);
+  return mj_name2id(&model, mjOBJ_GEOM, footName);
+}
+
+int Control::findCoxaActuatorIdBy(const mjModel& model, int legId) const {
+  char coxaActuatorName[32];
+  std::snprintf(coxaActuatorName, sizeof(coxaActuatorName), "leg%d_coxa", legId);
+  return mj_name2id(&model, mjOBJ_ACTUATOR, coxaActuatorName);
 }
 
 void Control::adoptNewGait() {
