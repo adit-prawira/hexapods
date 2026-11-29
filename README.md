@@ -50,7 +50,7 @@ There are no other dependencies. The binary finds MuJoCo through the
 ## Daily commands
 
 - `make run` — build if needed, open the 3D viewer
-- `make test` — headless scenario gates (smoke, determinism)
+- `make test` — headless scenario gates (12, smoke through square-course)
 - `make build` — compile only
 - `make format` — clang-format over `src/` and `tests/` (run before
   committing; CI enforces it)
@@ -67,9 +67,15 @@ cached in `build/_deps` afterwards. Upgrading = bump the `GIT_TAG` pin.
 - drag (left / right / middle): orbit / pan / zoom
 - scroll: zoom
 - `space`: pause / resume
-- `R`: reset (the robot stands up again)
-- HUD, top-left: fps, steps, joint tracking error, trunk pitch and height —
-  and the permanent **actuators** toggle; untick it and gravity wins
+- `R`: reset (fresh epoch; keeps the drive mode)
+- `G`: cycle gait (tripod / ripple / wave)
+- `O`: sit / stand
+- `M`: drive mode — **Automatic** walks on its own; **Manual** is hold-to-move:
+  `W`/`S` forward/back, `A`/`D` strafe, `Q`/`E` turn
+- HUD, top-left: fps, steps, tracking error, trunk pitch/height, distance;
+  live sliders (frequency, stride, stance height, turn rate, speed); gait,
+  pose and drive-mode buttons; and the permanent **actuators** toggle —
+  untick it and gravity wins
 
 ## Session journal
 

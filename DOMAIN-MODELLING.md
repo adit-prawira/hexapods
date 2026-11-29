@@ -88,7 +88,7 @@ Module names follow the language; each module serves exactly one domain.
 | World | `World` — model/state ownership, step, reset |
 | Session | `Clock` — fixed-step policy, pause, accumulator |
 | Events | `InputEvent` + `Journal` — event type and append-only store |
-| Presentation | `Viewer` + `Camera` — window, rendering, input glue; camera state |
+| Presentation | `Viewer` + `Camera` + `Keyboard` — window, rendering, input glue; camera state; per-key state |
 | Control | gait engine (from story #11) |
 | Verification | scenario runner (from story #10) |
 | Evolution | CMA-ES search (Phase 5) |

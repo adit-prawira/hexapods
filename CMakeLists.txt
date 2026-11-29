@@ -40,6 +40,7 @@ add_executable(hexapods
   src/session/clock.cpp
   src/events/journal.cpp
   src/presentation/viewer.cpp
+  src/presentation/keyboard.cpp
   src/verification/scenario.cpp
   tests/scenarios.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp

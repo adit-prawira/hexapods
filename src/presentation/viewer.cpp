@@ -8,6 +8,7 @@
 #include "mujoco/mujoco.h"
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -28,6 +29,8 @@ const char* gaitToken(GaitParameters::Gait gait) {
 }
 
 constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held
+constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY_R, GLFW_KEY_G, GLFW_KEY_O, GLFW_KEY_M, GLFW_KEY_W,
+                                                        GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E};
 
 } // namespace
 
@@ -48,7 +51,9 @@ Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control) :
   glfwMakeContextCurrent(window_);
   glfwSwapInterval(1);
 
+  keyboard_ = Keyboard(window_, kRegisteredKeys);
   windowState_ = std::make_unique<WindowState>();
+
   glfwSetWindowUserPointer(window_, windowState_.get());
   glfwSetScrollCallback(window_, [](GLFWwindow* window, double _deltaX, double deltaY) {
     auto& state = *static_cast<WindowState*>(glfwGetWindowUserPointer(window));
@@ -88,6 +93,7 @@ uint64_t Viewer::run() {
 
   while (!glfwWindowShouldClose(window_)) {
     glfwPollEvents();
+    keyboard_.poll();
 
     ImGui_ImplGlfw_NewFrame();
     ImGui_ImplOpenGL2_NewFrame();
@@ -116,55 +122,35 @@ uint64_t Viewer::run() {
 }
 
 void Viewer::handlePauseCommand() {
-  const bool pauseKeyDown = glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS;
-  if (pauseKeyDown && !pauseKeyWasDown_)
+  if (keyboard_.justPressed(GLFW_KEY_SPACE))
     clock_.togglePause();
-
-  pauseKeyWasDown_ = pauseKeyDown;
 }
 
 void Viewer::handleResetCommand() {
-  const bool resetKeyDown = glfwGetKey(window_, GLFW_KEY_R) == GLFW_PRESS;
-  if (resetKeyDown && !resetKeyWasDown_) {
+  if (keyboard_.justPressed(GLFW_KEY_R)) {
     world_.reset();
     control_.resetGaitParameters();
     control_.startWalking();
     clock_.startEpoch();
     journal_.append({0, InputEvent::Type::Reset, "reset"});
   }
-  resetKeyWasDown_ = resetKeyDown;
 }
 
 void Viewer::handleSwitchGaitCommand() {
-  const bool gaitKeyDown = glfwGetKey(window_, GLFW_KEY_G) == GLFW_PRESS;
-  if (gaitKeyDown && !gaitKeyWasDown_) {
+  if (keyboard_.justPressed(GLFW_KEY_G)) {
     GaitParameters& parameters = control_.gaitParameters();
-    parameters.gait = static_cast<GaitParameters::Gait>((static_cast<int>(parameters.gait) + 1) % 3);
-    journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(parameters.gait)});
+    commandGait(static_cast<GaitParameters::Gait>((static_cast<int>(parameters.gait) + 1) % 3));
   }
-  gaitKeyWasDown_ = gaitKeyDown;
 }
 
 void Viewer::handleSwitchPoseCommand() {
-  const bool poseKeyDown = glfwGetKey(window_, GLFW_KEY_O) == GLFW_PRESS;
-
-  if (poseKeyDown && !poseKeyWasDown_) {
-    if (control_.isSitCommanded()) {
-      control_.stand();
-      journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "stand"});
-    } else {
-      control_.sit();
-      journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "sit"});
-    }
-  }
-  poseKeyWasDown_ = poseKeyDown;
+  if (keyboard_.justPressed(GLFW_KEY_O))
+    switchPose();
 }
 
 void Viewer::handleSwitchDriveModeCommand() {
-  const bool modeKeyDown = glfwGetKey(window_, GLFW_KEY_M) == GLFW_PRESS;
-  if (modeKeyDown && !driveModeKeyWasDown_)
+  if (keyboard_.justPressed(GLFW_KEY_M))
     toggleDriveMode();
-  driveModeKeyWasDown_ = modeKeyDown;
 }
 
 void Viewer::toggleDriveMode() {
@@ -174,31 +160,25 @@ void Viewer::toggleDriveMode() {
     control_.useAutomaticDriveMode();
   journal_.append({world_.stepIndex(), InputEvent::Type::DriveMode, control_.driveMode().toString()});
 
-  forwardKeyWasDown_ = false;
-  backwardKeyWasDown_ = false;
-  leftKeyWasDown_ = false;
-  rightKeyWasDown_ = false;
-  turnLeftKeyWasDown_ = false;
-  turnRightKeyWasDown_ = false;
+  keyboard_.reset({GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E});
 }
 
 void Viewer::handleTeleopKeys() {
-  const auto keyEdge = [&](int glfwKey, const char* token, bool& wasDown) {
-    const bool isDown = glfwGetKey(window_, glfwKey) == GLFW_PRESS;
-    const bool keyStateChanged = isDown != wasDown;
-    if (keyStateChanged && control_.isManual()) {
-      const std::string payload = std::string(token) + (isDown ? "press" : "release");
-      journal_.append({world_.stepIndex(), InputEvent::Type::Key, payload});
-    }
-    wasDown = isDown;
+  const auto keyEdge = [&](int glfwKey, const char* token) {
+    if (!control_.isManual())
+      return;
+    if (keyboard_.justPressed(glfwKey))
+      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + "press"});
+    if (keyboard_.justReleased(glfwKey))
+      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + "release"});
   };
 
-  keyEdge(GLFW_KEY_W, "w", forwardKeyWasDown_);
-  keyEdge(GLFW_KEY_S, "s", backwardKeyWasDown_);
-  keyEdge(GLFW_KEY_A, "a", leftKeyWasDown_);
-  keyEdge(GLFW_KEY_D, "d", rightKeyWasDown_);
-  keyEdge(GLFW_KEY_Q, "q", turnLeftKeyWasDown_);
-  keyEdge(GLFW_KEY_E, "e", turnRightKeyWasDown_);
+  keyEdge(GLFW_KEY_W, "w");
+  keyEdge(GLFW_KEY_S, "s");
+  keyEdge(GLFW_KEY_A, "a");
+  keyEdge(GLFW_KEY_D, "d");
+  keyEdge(GLFW_KEY_Q, "q");
+  keyEdge(GLFW_KEY_E, "e");
 
   if (control_.isManual())
     applyTeleopCommands();
@@ -206,9 +186,24 @@ void Viewer::handleTeleopKeys() {
 
 void Viewer::applyTeleopCommands() {
   GaitParameters& parameters = control_.gaitParameters();
-  parameters.forward = (forwardKeyWasDown_ ? 1.0 : 0.0) - (backwardKeyWasDown_ ? 1.0 : 0.0);
-  parameters.lateral = (leftKeyWasDown_ ? 1.0 : 0.0) - (rightKeyWasDown_ ? 1.0 : 0.0);
-  parameters.turnRate = (turnRightKeyWasDown_ ? kTeleopTurnRate : 0.0) - (turnLeftKeyWasDown_ ? kTeleopTurnRate : 0.0);
+  parameters.forward = (keyboard_.isDown(GLFW_KEY_W) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_S) ? 1.0 : 0.0);
+  parameters.lateral = (keyboard_.isDown(GLFW_KEY_A) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_D) ? 1.0 : 0.0);
+  parameters.turnRate = (keyboard_.isDown(GLFW_KEY_E) ? kTeleopTurnRate : 0.0) - (keyboard_.isDown(GLFW_KEY_Q) ? kTeleopTurnRate : 0.0);
+}
+
+void Viewer::commandGait(GaitParameters::Gait gait) {
+  control_.gaitParameters().gait = gait;
+  journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(gait)});
+}
+
+void Viewer::switchPose() {
+  if (control_.isSitCommanded()) {
+    control_.stand();
+    journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "stand"});
+  } else {
+    control_.sit();
+    journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "sit"});
+  }
 }
 
 void Viewer::updateCamera() {
@@ -340,8 +335,7 @@ void Viewer::drawGaitSelector() {
     if (isActive)
       ImGui::BeginDisabled();
     if (ImGui::Button(label)) {
-      parameters.gait = gait;
-      journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(gait)});
+      commandGait(gait);
     }
 
     if (isActive)
@@ -361,10 +355,10 @@ void Viewer::drawPoseButtons() {
   const bool sitCommanded = control_.isSitCommanded();
   if (sitCommanded)
     ImGui::BeginDisabled();
-  if (ImGui::Button("Sit")) {
-    control_.sit();
-    journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "sit"});
-  }
+
+  if (ImGui::Button("Sit"))
+    switchPose();
+
   if (sitCommanded)
     ImGui::EndDisabled();
 
@@ -372,10 +366,10 @@ void Viewer::drawPoseButtons() {
 
   if (!sitCommanded)
     ImGui::BeginDisabled();
-  if (ImGui::Button("Stand")) {
-    control_.stand();
-    journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "stand"});
-  }
+
+  if (ImGui::Button("Stand"))
+    switchPose();
+
   if (!sitCommanded)
     ImGui::EndDisabled();
 }
