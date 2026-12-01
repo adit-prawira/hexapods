@@ -17,6 +17,29 @@ struct JointTarget {
   double target;
 };
 
+struct DanceKeyframe {
+  double phase;
+  GaitParameters parameters;
+};
+
+constexpr DanceKeyframe kDanceKeyframes[] = {
+    {0.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0, .turnRate = 0.0, .gait = GaitParameters::Gait::Tripod}},
+    {2.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.10, .speed = 1.0, .turnRate = 0.0, .gait = GaitParameters::Gait::Tripod}},
+    {4.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.17, .speed = 1.0, .turnRate = 0.0, .gait = GaitParameters::Gait::Tripod}},
+    {6.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = 1.0, .gait = GaitParameters::Gait::Ripple}},
+    {10.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = 1.0, .gait = GaitParameters::Gait::Ripple}},
+    {12.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = -1.0, .gait = GaitParameters::Gait::Wave}},
+    {16.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = -1.0, .gait = GaitParameters::Gait::Wave}},
+    {18.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0, .turnRate = 1.5, .gait = GaitParameters::Gait::Tripod}},
+    {21.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0, .turnRate = -1.5, .gait = GaitParameters::Gait::Tripod}},
+    {24.0, {.frequency = 2.0, .stride = 0.12, .stanceHeight = 0.16, .speed = 1.25, .turnRate = 0.0, .gait = GaitParameters::Gait::Ripple}},
+    {30.0, {.frequency = 2.0, .stride = 0.12, .stanceHeight = 0.16, .speed = 1.25, .turnRate = 0.0, .gait = GaitParameters::Gait::Ripple}},
+    {32.0, {.frequency = 1.0, .stride = 0.02, .stanceHeight = 0.12, .speed = 0.75, .turnRate = 0.5, .gait = GaitParameters::Gait::Wave}},
+    {36.0, {.frequency = 1.0, .stride = 0.0, .stanceHeight = 0.16, .speed = 0.75, .turnRate = 0.0, .gait = GaitParameters::Gait::Wave}},
+};
+
+constexpr int kMinimumDanceSteps = 10000;
+
 // The neutral stand pose, per joint, in radians. Positive pitch rotates a leg
 // segment downward, negative upward: the femur rears up 75 deg, the tibia
 // folds down 160 deg to plant the claw — knees high, trunk lifted.
@@ -97,6 +120,8 @@ void Control::startWalking() {
 }
 
 void Control::sit() {
+  stopDance();
+
   if (isSitCommanded())
     return;
 
@@ -113,6 +138,8 @@ void Control::sit() {
 }
 
 void Control::stand() {
+  stopDance();
+
   if (pendingSit_) {
     pendingSit_ = false;
     return;
@@ -129,9 +156,28 @@ void Control::stand() {
   beginPoseTransition(Pose::Stand);
 }
 
+void Control::startDance() {
+  if (!isWalking_ || !isAutomatic() || isSitCommanded() || isDancing())
+    return;
+
+  dance_ = Dance{.savedParameters = parameters_};
+}
+
+void Control::stopDance() {
+  if (!isDancing())
+    return;
+
+  parameters_ = dance_->savedParameters;
+  dance_.reset();
+}
+
+bool Control::isDancing() const { return dance_.has_value(); }
+
 bool Control::isSitCommanded() const { return pendingSit_ || isSitting_ || isTransitioningTo(Pose::Sit); }
 
 void Control::useAutomaticDriveMode() {
+  stopDance();
+
   driveMode_ = DriveMode::Automatic;
   parameters_.forward = 0.0;
   parameters_.lateral = 0.0;
@@ -139,10 +185,18 @@ void Control::useAutomaticDriveMode() {
 }
 
 void Control::useManualDriveMode() {
+  stopDance();
+
   driveMode_ = DriveMode::Manual;
   parameters_.forward = 0.0;
   parameters_.lateral = 0.0;
   parameters_.turnRate = 0.0;
+}
+
+void Control::resetGaitParameters() {
+  if (isDancing())
+    dance_.reset();
+  parameters_ = GaitParameters{};
 }
 
 void Control::update() {
@@ -153,6 +207,9 @@ void Control::update() {
 
   if (!isWalking_)
     return;
+
+  if (isDancing())
+    applyDanceKeyframe();
 
   // Gait phase is Control's own clock accumulated one step at time
   // thus live frequency change bends the trajectory from where it is instead of teleporting it by (new frequency x elapsed time)
@@ -171,7 +228,10 @@ void Control::update() {
     setLegTargetAngles(legId, coxaTargetAngle, femurTargetAngle, tibiaTargetAngle);
   }
   const double previousGaitPhase = gaitPhase_;
-  gaitPhase_ += world_.timestep() * parameters_.frequency * parameters_.speed;
+  gaitPhase_ += calculatePhaseAdvancePerStep();
+
+  if (isDancing())
+    advanceDance();
 
   const bool justFinishedFullGaitCycle = std::floor(gaitPhase_) > std::floor(previousGaitPhase);
   const bool hasNewGaitToSwitch = parameters_.gait != activeGait_;
@@ -215,9 +275,8 @@ void Control::advancePoseTransition() {
   ++transition.stepsElapsed;
 
   const double timeFraction = static_cast<double>(transition.stepsElapsed) / transition.stepsTotal;
+  const double poseBlendFraction = calculateSmoothstepBlendFraction(timeFraction);
 
-  // smoothstep polynomial ->  3t² − 2t³ = t²(3 − 2t)
-  const double poseBlendFraction = timeFraction * timeFraction * (3.0 - 2.0 * timeFraction);
   for (int legId = 0; legId < kLegCount; ++legId) {
     const auto interpolate = [&](int jointIndex) {
       const int index = legId * kLegJointCount + jointIndex;
@@ -283,6 +342,13 @@ void Control::adoptNewGait() {
   gaitPhase_ = 0.0;
 }
 
+double Control::calculateSmoothstepBlendFraction(const double& timeFraction) const {
+  // smoothstep polynomial ->  3t² − 2t³ = t²(3 − 2t)
+  return timeFraction * timeFraction * (3.0 - 2.0 * timeFraction);
+}
+
+double Control::calculatePhaseAdvancePerStep() const { return world_.timestep() * parameters_.frequency * parameters_.speed; }
+
 double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const {
   const double turnStride = footReach_[legId] * parameters_.turnRate / (parameters_.frequency * parameters_.speed);
   const double commandedStride = calculateCommandedStride(legId);
@@ -332,4 +398,47 @@ void Control::setLegTargetAngles(int legId, double coxa, double femur, double ti
 
   std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_tibia", legId);
   world_.setActuatorTarget(actuatorName, tibia);
+}
+
+void Control::applyDanceKeyframe() {
+  const double phase = dance_->phase;
+  const DanceKeyframe& finalKeyDanceFrame = kDanceKeyframes[std::size(kDanceKeyframes) - 1];
+
+  const bool hasReachedFinalPhase = phase >= finalKeyDanceFrame.phase;
+  if (hasReachedFinalPhase) {
+    parameters_ = finalKeyDanceFrame.parameters;
+    return;
+  }
+
+  int keyFrameIndex = 0;
+  while (phase >= kDanceKeyframes[keyFrameIndex + 1].phase)
+    ++keyFrameIndex;
+
+  const DanceKeyframe& start = kDanceKeyframes[keyFrameIndex];
+  const DanceKeyframe& end = kDanceKeyframes[keyFrameIndex + 1];
+  const double timeFraction = (phase - start.phase) / (end.phase - start.phase);
+  const double blendFraction = calculateSmoothstepBlendFraction(timeFraction);
+  const auto interpolate = [&](double startValue, double endValue) { return startValue + (endValue - startValue) * blendFraction; };
+
+  parameters_ = start.parameters;
+  parameters_.frequency = interpolate(start.parameters.frequency, end.parameters.frequency);
+  parameters_.stride = interpolate(start.parameters.stride, end.parameters.stride);
+  parameters_.stanceHeight = interpolate(start.parameters.stanceHeight, end.parameters.stanceHeight);
+  parameters_.speed = interpolate(start.parameters.speed, end.parameters.speed);
+  parameters_.turnRate = interpolate(start.parameters.turnRate, end.parameters.turnRate);
+}
+
+void Control::advanceDance() {
+  Dance& dance = *dance_;
+  dance.phase += calculatePhaseAdvancePerStep();
+
+  ++dance.stepsElapsed;
+
+  const double finalPhase = kDanceKeyframes[std::size(kDanceKeyframes) - 1].phase;
+  const bool hasReachedFinalPhase = dance.phase >= finalPhase;
+  const bool hasReachedMinimumDuration = dance.stepsElapsed >= kMinimumDanceSteps;
+  const bool shouldStopDance = hasReachedFinalPhase && hasReachedMinimumDuration;
+
+  if (shouldStopDance)
+    stopDance();
 }

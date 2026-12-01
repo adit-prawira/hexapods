@@ -12,6 +12,7 @@ struct InputEvent {
     Gait = 'g',      // commanded gait to switch gait type at the next cycle
     Pose = 'o',      // toggle pose to sit or stand
     DriveMode = 'm', // toggle movement drive mode manual/automatic
+    Dance = 'd',     // dance
   };
 
   // the step at which an event took effect
