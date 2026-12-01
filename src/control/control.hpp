@@ -3,7 +3,6 @@
 #include <array>
 #include <mujoco/mjmodel.h>
 #include <string>
-#include <string_view>
 
 struct GaitParameters {
   enum class Gait { Tripod, Ripple, Wave };
@@ -49,6 +48,11 @@ public:
   void startWalking();
   void sit();
   void stand();
+
+  void startDance();
+  void stopDance();
+  bool isDancing() const;
+
   bool isSitCommanded() const;
 
   DriveMode driveMode() const { return driveMode_; }
@@ -60,24 +64,9 @@ public:
 
   void update();
   GaitParameters& gaitParameters() { return parameters_; }
-  void resetGaitParameters() { parameters_ = GaitParameters{}; }
+  void resetGaitParameters();
 
 private:
-  int findLegBodyIdBy(const mjModel& model, int legId) const;
-  int findFemurBodyIdBy(const mjModel& model, int legId) const;
-  int findTibiaBodyIdBy(const mjModel& model, int legId) const;
-  int findFootGeometryIdBy(const mjModel& model, int legId) const;
-  int findCoxaActuatorIdBy(const mjModel& model, int legId) const;
-
-  void adoptNewGait();
-  void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
-
-  double calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const;
-  double calculateFemurTargetAngle(const double& heightScale) const;
-  double calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const;
-
-  double calculateCommandedStride(int legId) const;
-
   static constexpr int kLegCount = 6;
   static constexpr int kLegJointCount = 3;
 
@@ -88,6 +77,32 @@ private:
     int stepsElapsed = 0;
     int stepsTotal = 0;
   };
+
+  struct Dance {
+    GaitParameters savedParameters;
+    double phase = 0.0;
+    int stepsElapsed = 0;
+  };
+
+  int findLegBodyIdBy(const mjModel& model, int legId) const;
+  int findFemurBodyIdBy(const mjModel& model, int legId) const;
+  int findTibiaBodyIdBy(const mjModel& model, int legId) const;
+  int findFootGeometryIdBy(const mjModel& model, int legId) const;
+  int findCoxaActuatorIdBy(const mjModel& model, int legId) const;
+
+  void adoptNewGait();
+  void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
+
+  void applyDanceKeyframe();
+  void advanceDance();
+
+  double calculateSmoothstepBlendFraction(const double& timeFraction) const;
+  double calculatePhaseAdvancePerStep() const;
+  double calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const;
+  double calculateFemurTargetAngle(const double& heightScale) const;
+  double calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const;
+
+  double calculateCommandedStride(int legId) const;
 
   void beginPoseTransition(Pose destination);
   void advancePoseTransition();
@@ -107,6 +122,7 @@ private:
   bool pendingSit_ = false;
   bool isSitting_ = false;
   std::optional<PoseTransition> poseTransition_;
+  std::optional<Dance> dance_;
 
   std::array<double, kLegCount> sweepSign_;
   std::array<double, kLegCount> sideSign_;

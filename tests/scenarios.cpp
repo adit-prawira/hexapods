@@ -73,6 +73,15 @@ void applyTeleopEvent(Control& control, TeleopHeldKeys& heldKeys, const InputEve
     recomputeTeleopCommands(control, heldKeys);
 }
 
+void applyDanceEvent(Control& control, const InputEvent& event) {
+  if (event.type != InputEvent::Type::Dance)
+    return;
+  if (event.payload == "start")
+    control.startDance();
+  else if (event.payload == "stop")
+    control.stopDance();
+}
+
 // Given the dev scene and 500 steps of gravity, then drop_box falls from its
 // 1.2 m start to below 0.3 m. The threshold comes from physics first
 // principles, not from the code: free fall covers the 1.08 m gap in ~0.47 s,
@@ -281,8 +290,9 @@ bool scenarioThroughput(const std::string& modelPath, uint64_t /*seed*/) {
 // both worlds identical (a pure lockstep gate cannot tell the inputs did
 // nothing). Values sit inside the slider ranges; same-stamp events exercise
 // last-wins. The session includes a turnRate change, a gait switch, a speed
-// change, a sit/stand cycle, and a manual teleop segment (drive mode switch,
-// forward/strafe/turn keys) so every viewer input is proven replay-exact.
+// change, a sit/stand cycle, a manual teleop segment (drive mode switch,
+// forward/strafe/turn keys), and dance start/stop/interruption events so every
+// viewer input is proven replay-exact.
 // The run is long enough for the boundary switch to land AND for both pose
 // transitions to complete: sit at 200 adopts at a cycle boundary <= 400 and
 // settles <= 900; stand at 1200 settles <= 1700, leaving 800 steps of resumed
@@ -309,8 +319,14 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
       {2250, InputEvent::Type::Key, "qpress"},
       {2400, InputEvent::Type::Key, "qrelease"},
       {2450, InputEvent::Type::DriveMode, "automatic"},
+      {2600, InputEvent::Type::Dance, "start"},
+      {3000, InputEvent::Type::Dance, "stop"},
+      {3200, InputEvent::Type::Dance, "start"},
+      {3300, InputEvent::Type::Gait, "wave"},
+      {3400, InputEvent::Type::Dance, "start"},
+      {3500, InputEvent::Type::Slider, "stanceHeight 0.13"},
   };
-  constexpr int stepCount = 2500;
+  constexpr int stepCount = 3600;
 
   World firstWorld(modelPath);
   World secondWorld(modelPath);
@@ -332,7 +348,12 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
       if (event.stepIndex != static_cast<uint64_t>(step))
         continue;
       GaitParameters& parameters = control.gaitParameters();
+      if (event.type == InputEvent::Type::Dance) {
+        applyDanceEvent(control, event);
+        continue;
+      }
       if (event.type == InputEvent::Type::Gait) {
+        control.stopDance();
         if (event.payload == "tripod")
           parameters.gait = GaitParameters::Gait::Tripod;
         else if (event.payload == "ripple")
@@ -356,6 +377,7 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
         applyTeleopEvent(control, heldKeys, event);
         continue;
       }
+      control.stopDance();
       const auto separator = event.payload.find(' ');
       const std::string key = event.payload.substr(0, separator);
       const double value = std::stod(event.payload.substr(separator + 1));
@@ -395,7 +417,7 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
   }
 
   std::printf("slider-determinism: given the same scripted input session (sliders, turn rate, gait switch, speed, sit/stand, "
-              "teleop keys, drive mode) applied at effect-steps into two worlds walking %dx in lockstep, then state streams are "
+              "teleop keys, drive mode, dance) applied at effect-steps into two worlds walking %dx in lockstep, then state streams are "
               "bit-identical and differ from the no-events baseline: PASS\n",
               stepCount);
   return true;
@@ -917,6 +939,180 @@ bool scenarioSquareCourse(const std::string& modelPath, uint64_t /*seed*/) {
   return passed;
 }
 
+// Given two identical walking hexapods commanded to dance through the same
+// journaled start event, then their full performances are bit-identical, last
+// at least 20 simulated seconds, and differ from a no-dance baseline. The
+// choreography produces a measurable bob, turns in both directions, and a
+// forward strut without the trunk approaching its 0.055 m resting height.
+// Natural completion and an early stop both restore the pre-dance parameter
+// surface; invalid starting states and interrupting commands follow the
+// command lifecycle rather than leaving a frozen performance active.
+bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
+  const InputEvent danceStart{2000, InputEvent::Type::Dance, "start"};
+
+  World world(modelPath);
+  World replayWorld(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control replayControl(replayWorld);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  replayControl.holdStandPose();
+  baselineControl.holdStandPose();
+
+  constexpr int standUpSteps = 2000;
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    replayWorld.step();
+    baselineWorld.step();
+  }
+
+  const auto setPreDanceParameters = [](Control& sessionControl) {
+    GaitParameters& parameters = sessionControl.gaitParameters();
+    parameters.frequency = 1.2;
+    parameters.stride = 0.08;
+    parameters.stanceHeight = 0.15;
+    parameters.speed = 1.1;
+    parameters.turnRate = 0.0;
+    parameters.gait = GaitParameters::Gait::Tripod;
+  };
+  setPreDanceParameters(control);
+  setPreDanceParameters(replayControl);
+  setPreDanceParameters(baselineControl);
+  control.startWalking();
+  replayControl.startWalking();
+  baselineControl.startWalking();
+
+  const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  const auto trunkX = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody]; };
+  const auto trunkY = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody + 1]; };
+  const auto trunkYaw = [&]() {
+    const mjtNum* quaternion = &world.data().xquat[4 * trunkBody];
+    const double qw = quaternion[0];
+    const double qx = quaternion[1];
+    const double qy = quaternion[2];
+    const double qz = quaternion[3];
+    return std::atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
+  };
+
+  struct DanceSnapshot {
+    double x;
+    double y;
+    double yaw;
+  };
+  const std::vector<uint64_t> boundarySteps{4000, 5200, 6000, 7200, 10000, 11000};
+  std::map<uint64_t, DanceSnapshot> snapshots;
+
+  constexpr int danceBudgetSteps = 20000;
+  constexpr int minimumDanceSteps = 10000;
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double minBobRange = 0.02;
+  constexpr double minTurnYaw = 10.0 * std::numbers::pi / 180.0;
+  constexpr double minStrutDistance = 0.10;
+
+  double accumulatedYaw = 0.0;
+  double previousYaw = trunkYaw();
+  double lowestTrunkHeight = 2.0;
+  double lowestBobHeight = 2.0;
+  double highestBobHeight = 0.0;
+  int danceSteps = 0;
+
+  for (int step = 0; step < danceBudgetSteps; ++step) {
+    const uint64_t stepIndex = world.stepIndex();
+    if (stepIndex == danceStart.stepIndex) {
+      applyDanceEvent(control, danceStart);
+      applyDanceEvent(replayControl, danceStart);
+    }
+    if (control.isDancing())
+      ++danceSteps;
+
+    const double yaw = trunkYaw();
+    double yawDelta = yaw - previousYaw;
+    if (yawDelta > std::numbers::pi)
+      yawDelta -= 2.0 * std::numbers::pi;
+    if (yawDelta < -std::numbers::pi)
+      yawDelta += 2.0 * std::numbers::pi;
+    accumulatedYaw += yawDelta;
+    previousYaw = yaw;
+
+    if (std::find(boundarySteps.begin(), boundarySteps.end(), stepIndex) != boundarySteps.end())
+      snapshots[stepIndex] = DanceSnapshot{trunkX(), trunkY(), accumulatedYaw};
+
+    control.update();
+    replayControl.update();
+    baselineControl.update();
+    world.step();
+    replayWorld.step();
+    baselineWorld.step();
+
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+    if (stepIndex >= 2000 && stepIndex < 3400) {
+      lowestBobHeight = std::min(lowestBobHeight, world.trunkHeight());
+      highestBobHeight = std::max(highestBobHeight, world.trunkHeight());
+    }
+
+    if (verification::hashState(world.model(), world.data()) != verification::hashState(replayWorld.model(), replayWorld.data())) {
+      std::printf("dance: FAIL - replay state streams diverged at step %llu\n", static_cast<unsigned long long>(stepIndex));
+      return false;
+    }
+  }
+
+  const double bobRange = highestBobHeight - lowestBobHeight;
+  const double clockwiseYaw = snapshots[5200].yaw - snapshots[4000].yaw;
+  const double counterclockwiseYaw = snapshots[7200].yaw - snapshots[6000].yaw;
+  const double strutDistance = std::hypot(snapshots[11000].x - snapshots[10000].x, snapshots[11000].y - snapshots[10000].y);
+  const uint64_t danceHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const auto hasRestoredPreDanceParameters = [&]() {
+    const GaitParameters& parameters = control.gaitParameters();
+    return parameters.frequency == 1.2 && parameters.stride == 0.08 && parameters.stanceHeight == 0.15 && parameters.speed == 1.1 && parameters.turnRate == 0.0 &&
+           parameters.gait == GaitParameters::Gait::Tripod;
+  };
+  const bool completedNaturally = !control.isDancing() && danceSteps >= minimumDanceSteps && hasRestoredPreDanceParameters();
+
+  control.startDance();
+  for (int step = 0; step < 10; ++step) {
+    control.update();
+    world.step();
+  }
+  control.stopDance();
+  const bool earlyStopRestored = !control.isDancing() && hasRestoredPreDanceParameters();
+
+  control.useManualDriveMode();
+  control.startDance();
+  const bool manualStartRejected = !control.isDancing();
+
+  control.useAutomaticDriveMode();
+  control.startDance();
+  control.sit();
+  const bool poseInterruptedDance = !control.isDancing();
+  control.startDance();
+  const bool sitStartRejected = !control.isDancing();
+  control.stand();
+
+  control.startDance();
+  control.useManualDriveMode();
+  const bool driveModeInterruptedDance = !control.isDancing();
+
+  control.useAutomaticDriveMode();
+  control.startDance();
+  control.resetGaitParameters();
+  const bool resetInterruptedDance = !control.isDancing();
+
+  const bool passed = completedNaturally && earlyStopRestored && manualStartRejected && sitStartRejected && poseInterruptedDance && driveModeInterruptedDance &&
+                      resetInterruptedDance && lowestTrunkHeight >= minTrunkHeight && bobRange >= minBobRange && clockwiseYaw <= -minTurnYaw && counterclockwiseYaw >= minTurnYaw &&
+                      strutDistance >= minStrutDistance && danceHash != baselineHash;
+  std::printf("dance: given a journaled performance, then %d steps (need >= 10000), lowest trunk %.3f m (need >= 0.100), "
+              "bob %.3f m (need >= 0.020), turns %+.0f/%+.0f deg (need <= -10 / >= +10), strut %.2f m (need >= 0.10), "
+              "natural/early restore %s/%s, manual/sit rejection %s/%s, pose/drive/reset interruption %s/%s/%s, "
+              "bit-exact replay and different baseline hash: %s\n",
+              danceSteps, lowestTrunkHeight, bobRange, clockwiseYaw * 180.0 / std::numbers::pi, counterclockwiseYaw * 180.0 / std::numbers::pi, strutDistance,
+              completedNaturally ? "yes" : "no", earlyStopRestored ? "yes" : "no", manualStartRejected ? "yes" : "no", sitStartRejected ? "yes" : "no",
+              poseInterruptedDance ? "yes" : "no", driveModeInterruptedDance ? "yes" : "no", resetInterruptedDance ? "yes" : "no", passed ? "PASS" : "FAIL");
+  return passed;
+}
+
 // Self-registration: the gates exist in the suite because this initializer
 // runs at startup, before main.
 const bool registered = [] {
@@ -932,6 +1128,7 @@ const bool registered = [] {
   verification::registerScenario("speed-range", &scenarioSpeedRange);
   verification::registerScenario("sit-stand", &scenarioSitStand);
   verification::registerScenario("square-course", &scenarioSquareCourse);
+  verification::registerScenario("dance", &scenarioDance);
   return true;
 }();
 

@@ -30,7 +30,7 @@ const char* gaitToken(GaitParameters::Gait gait) {
 
 constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held
 constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY_R, GLFW_KEY_G, GLFW_KEY_O, GLFW_KEY_M, GLFW_KEY_W,
-                                                        GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E};
+                                                        GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E, GLFW_KEY_T};
 
 } // namespace
 
@@ -104,6 +104,8 @@ uint64_t Viewer::run() {
     handleSwitchGaitCommand();
     handleSwitchPoseCommand();
     handleSwitchDriveModeCommand();
+    handleActuatorCommand();
+    handleDanceCommand();
     handleTeleopKeys();
 
     updateCamera();
@@ -138,6 +140,7 @@ void Viewer::handleResetCommand() {
 
 void Viewer::handleSwitchGaitCommand() {
   if (keyboard_.justPressed(GLFW_KEY_G)) {
+    control_.stopDance();
     GaitParameters& parameters = control_.gaitParameters();
     commandGait(static_cast<GaitParameters::Gait>((static_cast<int>(parameters.gait) + 1) % 3));
   }
@@ -153,6 +156,26 @@ void Viewer::handleSwitchDriveModeCommand() {
     toggleDriveMode();
 }
 
+void Viewer::handleActuatorCommand() {
+  if (keyboard_.justPressed(GLFW_KEY_T))
+    toggleActuator();
+}
+
+void Viewer::handleDanceCommand() {
+  if (!keyboard_.justPressed(GLFW_KEY_D))
+    return;
+
+  if (control_.isDancing()) {
+    control_.stopDance();
+    journal_.append({world_.stepIndex(), InputEvent::Type::Dance, "stop"});
+    return;
+  }
+
+  control_.startDance();
+  if (control_.isDancing())
+    journal_.append({world_.stepIndex(), InputEvent::Type::Dance, "start"});
+}
+
 void Viewer::toggleDriveMode() {
   if (control_.isAutomatic())
     control_.useManualDriveMode();
@@ -161,6 +184,16 @@ void Viewer::toggleDriveMode() {
   journal_.append({world_.stepIndex(), InputEvent::Type::DriveMode, control_.driveMode().toString()});
 
   keyboard_.reset({GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E});
+}
+
+void Viewer::toggleActuator() {
+  const bool isActuatorEnabled = world_.isActuationEnabled();
+  if (isActuatorEnabled)
+    world_.disabledActuation();
+  else
+    world_.enableActuation();
+  std::string label = isActuatorEnabled ? "Actuator OFF" : "Actuator ON";
+  journal_.append({world_.stepIndex(), InputEvent::Type::Toggle, label});
 }
 
 void Viewer::handleTeleopKeys() {
@@ -192,6 +225,7 @@ void Viewer::applyTeleopCommands() {
 }
 
 void Viewer::commandGait(GaitParameters::Gait gait) {
+  control_.stopDance();
   control_.gaitParameters().gait = gait;
   journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(gait)});
 }
@@ -291,15 +325,9 @@ void Viewer::drawStatistics() {
 }
 
 void Viewer::drawActuatorToggle() {
-  bool isActuatorEnabled = world_.isActuationEnabled();
-  if (ImGui::Checkbox("Enable Actuator", &isActuatorEnabled)) {
-    if (isActuatorEnabled)
-      world_.enableActuation();
-    else
-      world_.disabledActuation();
-    std::string label = isActuatorEnabled ? "Actuator ON" : "Actuator OFF";
-    journal_.append({world_.stepIndex(), InputEvent::Type::Toggle, label});
-  }
+  const std::string label = world_.isActuationEnabled() ? "Actuator: ON (T)" : "Actuator: OFF (T)";
+  if (ImGui::Button(label.c_str()))
+    toggleActuator();
 }
 
 void Viewer::drawParametersSliders() {
@@ -307,6 +335,7 @@ void Viewer::drawParametersSliders() {
   const auto slider = [&](const char* name, const char* key, double& parameter, float minimum, float maximum, const char* format) {
     float value = static_cast<float>(parameter);
     if (ImGui::SliderFloat(name, &value, minimum, maximum, format)) {
+      control_.stopDance();
       parameter = value;
       journal_.append({world_.stepIndex(), InputEvent::Type::Slider, std::string(key) + " " + std::to_string(value)});
     };

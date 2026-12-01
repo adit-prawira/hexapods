@@ -28,6 +28,8 @@ private:
   void handleSwitchGaitCommand();
   void handleSwitchPoseCommand();
   void handleSwitchDriveModeCommand();
+  void handleDanceCommand();
+  void handleActuatorCommand();
   void handleTeleopKeys();
 
   void commandGait(GaitParameters::Gait gait);
@@ -35,6 +37,7 @@ private:
 
   void updateCamera();
   void toggleDriveMode();
+  void toggleActuator();
   void applyTeleopCommands();
 
   void stepWorld(double frameSeconds);

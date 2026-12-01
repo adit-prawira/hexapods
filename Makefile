@@ -23,6 +23,7 @@ test: build
 	$(BUILD_DIR)/hexapods --scenario speed-range
 	$(BUILD_DIR)/hexapods --scenario sit-stand
 	$(BUILD_DIR)/hexapods --scenario square-course
+	$(BUILD_DIR)/hexapods --scenario dance
 	@echo "all scenario gates passed"
 
 format:
