@@ -6,10 +6,13 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl2.h"
 #include "mujoco/mujoco.h"
+#include "world/world.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -34,10 +37,6 @@ constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY
 
 } // namespace
 
-struct WindowState {
-  double scrollDelta = 0.0;
-};
-
 Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control) : world_(world), clock_(clock), journal_(journal), control_(control) {
   glfwSetErrorCallback(onGlfwError);
   if (!glfwInit())
@@ -52,13 +51,7 @@ Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control) :
   glfwSwapInterval(1);
 
   keyboard_ = Keyboard(window_, kRegisteredKeys);
-  windowState_ = std::make_unique<WindowState>();
-
-  glfwSetWindowUserPointer(window_, windowState_.get());
-  glfwSetScrollCallback(window_, [](GLFWwindow* window, double _deltaX, double deltaY) {
-    auto& state = *static_cast<WindowState*>(glfwGetWindowUserPointer(window));
-    state.scrollDelta += deltaY;
-  });
+  mouse_ = std::make_unique<Mouse>(window_);
 
   mjv_defaultOption(&option_);
   mjv_defaultPerturb(&perturb_);
@@ -88,12 +81,12 @@ Viewer::~Viewer() {
 }
 
 uint64_t Viewer::run() {
-  glfwGetCursorPos(window_, &previousMouseX_, &previousMouseY_);
   double lastFrameTime = glfwGetTime();
 
   while (!glfwWindowShouldClose(window_)) {
     glfwPollEvents();
     keyboard_.poll();
+    mouse_->poll();
 
     ImGui_ImplGlfw_NewFrame();
     ImGui_ImplOpenGL2_NewFrame();
@@ -108,6 +101,7 @@ uint64_t Viewer::run() {
     handleDanceCommand();
     handleTeleopKeys();
 
+    updatePerturbation();
     updateCamera();
 
     const double now = glfwGetTime();
@@ -130,6 +124,7 @@ void Viewer::handlePauseCommand() {
 
 void Viewer::handleResetCommand() {
   if (keyboard_.justPressed(GLFW_KEY_R)) {
+    stopPerturbation();
     world_.reset();
     control_.resetGaitParameters();
     control_.startWalking();
@@ -240,40 +235,135 @@ void Viewer::switchPose() {
   }
 }
 
-void Viewer::updateCamera() {
-  double mouseX = 0.0;
-  double mouseY = 0.0;
-
-  glfwGetCursorPos(window_, &mouseX, &mouseY);
-
-  const double dragX = mouseX - previousMouseX_;
-  const double dragY = mouseY - previousMouseY_;
-
-  previousMouseX_ = mouseX;
-  previousMouseY_ = mouseY;
-
+void Viewer::updatePerturbation() {
   if (ImGui::GetIO().WantCaptureMouse) {
-    windowState_->scrollDelta = 0.0;
+    stopPerturbation();
+    return;
+  }
+
+  const bool isLeftClickDown = mouse_->isDown(GLFW_MOUSE_BUTTON_LEFT);
+  const bool grabButtonDown = mouse_->isControlDown() && isLeftClickDown;
+
+  const bool wasLeftClickDown = mouse_->wasDown(GLFW_MOUSE_BUTTON_LEFT);
+  const bool wasGrabButtonDown = mouse_->wasControlDown() && wasLeftClickDown;
+
+  if (grabButtonDown && !wasGrabButtonDown)
+    startPerturbation();
+
+  if (!perturb_.active)
+    return;
+
+  if (!grabButtonDown)
+    stopPerturbation();
+  else
+    movePerturbation();
+}
+
+void Viewer::startPerturbation() {
+  int windowWidth = 0;
+  int windowHeight = 0;
+
+  glfwGetWindowSize(window_, &windowWidth, &windowHeight);
+
+  const bool isWindowSizeBelowMinimum = windowWidth <= 0 || windowHeight <= 0;
+  if (isWindowSizeBelowMinimum)
+    return;
+
+  mjtNum selectedPoint[kSpatialDimensions] = {};
+  int geometryId = -1;
+  int flexId = -1;
+  int skinId = -1;
+  const int bodyId = mjv_select(&world_.model(), &world_.data(), &option_, static_cast<mjtNum>(windowWidth) / windowHeight, mouse_->x() / windowWidth,
+                                1 - mouse_->y() / windowHeight, &scene_, selectedPoint, &geometryId, &flexId, &skinId);
+
+  perturb_.select = bodyId > 0 ? bodyId : 0;
+  perturb_.flexselect = bodyId > 0 ? flexId : -1;
+  perturb_.skinselect = bodyId > 0 ? skinId : -1;
+
+  if (bodyId <= 0)
+    return;
+  mjtNum selectionOffset[kSpatialDimensions] = {};
+  mju_sub3(selectionOffset, selectedPoint, world_.data().xpos + kSpatialDimensions * bodyId);
+  mju_mulMatTVec(perturb_.localpos, world_.data().xmat + kSpatialDimensions * kSpatialDimensions * bodyId, selectionOffset, kSpatialDimensions, kSpatialDimensions);
+  mjv_initPerturb(&world_.model(), &world_.renderData(), &scene_, &perturb_);
+  perturb_.active = mjPERT_TRANSLATE;
+  journalPerturbation("start");
+}
+
+void Viewer::movePerturbation() {
+  if (mouse_->dragX() == 0.0 && mouse_->dragY() == 0.0)
+    return;
+  int windowWidth = 0;
+  int windowHeight = 0;
+
+  glfwGetWindowSize(window_, &windowWidth, &windowHeight);
+
+  if (windowHeight <= 0)
+    return;
+
+  mjv_movePerturb(&world_.model(), &world_.data(), mjMOUSE_MOVE_V, mouse_->dragX() / windowHeight, mouse_->dragY() / windowHeight, &scene_, &perturb_);
+
+  journalPerturbation("move");
+}
+
+void Viewer::stopPerturbation() {
+  if (!perturb_.active | perturb_.active2)
+    return;
+
+  journalPerturbation("stop");
+  perturb_.active = 0;
+  perturb_.active2 = 0;
+}
+
+void Viewer::journalPerturbation(const char* action) {
+  std::ostringstream payload;
+  payload << std::setprecision(std::numeric_limits<mjtNum>::max_digits10) << action << ' ' << perturb_.select;
+
+  for (const mjtNum coordinate : perturb_.localpos)
+    payload << ' ' << coordinate;
+
+  payload << ' ' << perturb_.localmass;
+
+  for (const mjtNum coordinate : perturb_.refselpos)
+    payload << ' ' << coordinate;
+
+  journal_.append({world_.stepIndex(), InputEvent::Type::Perturb, payload.str()});
+}
+
+void Viewer::updateCamera() {
+  if (ImGui::GetIO().WantCaptureMouse) {
+    mouse_->clearScrollDelta();
+    return;
+  }
+
+  const bool isLeftClickDown = mouse_->isDown(GLFW_MOUSE_BUTTON_LEFT);
+  const bool grabButtonDown = mouse_->isControlDown() && isLeftClickDown;
+
+  const bool wasLeftClickDown = mouse_->wasDown(GLFW_MOUSE_BUTTON_LEFT);
+  const bool wasGrabButtonDown = mouse_->wasControlDown() && wasLeftClickDown;
+
+  if (perturb_.active || grabButtonDown || wasGrabButtonDown) {
+    mouse_->clearScrollDelta();
     return;
   }
 
   const mjModel& model = world_.model();
 
-  if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
-    camera_.orbit(model, dragX, dragY);
+  if (mouse_->isDown(GLFW_MOUSE_BUTTON_LEFT)) {
+    camera_.orbit(model, mouse_->dragX(), mouse_->dragY());
   }
 
-  if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
-    camera_.pan(model, dragX, dragY);
+  if (mouse_->isDown(GLFW_MOUSE_BUTTON_RIGHT)) {
+    camera_.pan(model, mouse_->dragX(), mouse_->dragY());
   }
 
-  if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS) {
-    camera_.zoom(model, dragX, dragY);
+  if (mouse_->isDown(GLFW_MOUSE_BUTTON_MIDDLE)) {
+    camera_.zoom(model, mouse_->dragX(), mouse_->dragY());
   }
 
-  if (windowState_->scrollDelta != 0.0) {
-    camera_.zoomScroll(model, windowState_->scrollDelta);
-    windowState_->scrollDelta = 0.0;
+  if (mouse_->scrollDelta() != 0.0) {
+    camera_.zoomScroll(model, mouse_->scrollDelta());
+    mouse_->clearScrollDelta();
   }
 };
 
@@ -281,6 +371,7 @@ void Viewer::stepWorld(double frameSeconds) {
   const uint64_t stepsDue = clock_.advance(frameSeconds);
   for (uint64_t step = 0; step < stepsDue; ++step) {
     control_.update();
+    world_.applyPertubationForce(perturb_);
     world_.step();
     ++totalSteps_;
   }

@@ -5,8 +5,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <numbers>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -82,6 +85,33 @@ void applyDanceEvent(Control& control, const InputEvent& event) {
     control.stopDance();
 }
 
+std::string perturbationPayload(const char* action, int bodyId, const mjtNum localPosition[kSpatialDimensions], mjtNum localMass,
+                                const mjtNum referencePosition[kSpatialDimensions]) {
+  std::ostringstream payload;
+  payload << std::setprecision(std::numeric_limits<mjtNum>::max_digits10) << action << ' ' << bodyId;
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    payload << ' ' << localPosition[axis];
+  payload << ' ' << localMass;
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    payload << ' ' << referencePosition[axis];
+  return payload.str();
+}
+
+void applyPerturbationEvent(mjvPerturb& perturbation, const InputEvent& event) {
+  if (event.type != InputEvent::Type::Perturb)
+    return;
+
+  std::istringstream payload(event.payload);
+  std::string action;
+  payload >> action >> perturbation.select;
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    payload >> perturbation.localpos[axis];
+  payload >> perturbation.localmass;
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    payload >> perturbation.refselpos[axis];
+  perturbation.active = action == "stop" ? 0 : mjPERT_TRANSLATE;
+}
+
 // Given the dev scene and 500 steps of gravity, then drop_box falls from its
 // 1.2 m start to below 0.3 m. The threshold comes from physics first
 // principles, not from the code: free fall covers the 1.08 m gap in ~0.47 s,
@@ -106,6 +136,87 @@ bool scenarioSmoke(const std::string& modelPath, uint64_t /*seed*/) {
   std::printf("smoke: given the dev scene and %d steps of gravity, "
               "then drop_box falls %.3f -> %.3f: %s\n",
               stepCount, startZ, endZ, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the same journaled grab, upward move, and release applied to two
+// independent copies of the reference box, then the box rises at least 0.20 m
+// toward its +0.50 m target, both state streams remain bit-identical, release
+// clears every applied spatial force, and the trajectory differs from a
+// no-perturbation baseline. A free box cannot rise without external force, so
+// ignoring the events or dropping force application fails the physical claim.
+bool scenarioPerturb(const std::string& modelPath, uint64_t /*seed*/) {
+  World firstWorld(modelPath);
+  World secondWorld(modelPath);
+  World baselineWorld(modelPath);
+
+  const int dropBoxBody = mj_name2id(&firstWorld.model(), mjOBJ_BODY, "drop_box");
+  if (dropBoxBody < 0) {
+    std::printf("perturb: FAIL - body 'drop_box' not found in model\n");
+    return false;
+  }
+
+  const mjtNum localPosition[kSpatialDimensions] = {0.0, 0.0, 0.0};
+  const mjtNum localMass = firstWorld.model().body_mass[dropBoxBody];
+  const mjtNum initialReferencePosition[kSpatialDimensions] = {
+      firstWorld.data().xpos[kSpatialDimensions * dropBoxBody],
+      firstWorld.data().xpos[kSpatialDimensions * dropBoxBody + 1],
+      firstWorld.data().xpos[kSpatialDimensions * dropBoxBody + 2],
+  };
+  const mjtNum raisedReferencePosition[kSpatialDimensions] = {
+      initialReferencePosition[0],
+      initialReferencePosition[1],
+      initialReferencePosition[2] + 0.50,
+  };
+  const std::vector<InputEvent> perturbationSession{
+      {0, InputEvent::Type::Perturb, perturbationPayload("start", dropBoxBody, localPosition, localMass, initialReferencePosition)},
+      {100, InputEvent::Type::Perturb, perturbationPayload("move", dropBoxBody, localPosition, localMass, raisedReferencePosition)},
+      {400, InputEvent::Type::Perturb, perturbationPayload("stop", dropBoxBody, localPosition, localMass, raisedReferencePosition)},
+  };
+
+  mjvPerturb firstPerturbation{};
+  mjvPerturb secondPerturbation{};
+  mjv_defaultPerturb(&firstPerturbation);
+  mjv_defaultPerturb(&secondPerturbation);
+
+  constexpr int stepCount = 600;
+  double highestBoxHeight = 0.0;
+  for (int step = 0; step < stepCount; ++step) {
+    for (const InputEvent& event : perturbationSession) {
+      if (event.stepIndex != static_cast<uint64_t>(step))
+        continue;
+      applyPerturbationEvent(firstPerturbation, event);
+      applyPerturbationEvent(secondPerturbation, event);
+    }
+
+    firstWorld.applyPertubationForce(firstPerturbation);
+    secondWorld.applyPertubationForce(secondPerturbation);
+    firstWorld.step();
+    secondWorld.step();
+    baselineWorld.step();
+
+    highestBoxHeight = std::max(highestBoxHeight, firstWorld.data().xpos[kSpatialDimensions * dropBoxBody + 2]);
+    if (verification::hashState(firstWorld.model(), firstWorld.data()) != verification::hashState(secondWorld.model(), secondWorld.data())) {
+      std::printf("perturb: FAIL - replay state streams diverged at step %d\n", step);
+      return false;
+    }
+  }
+
+  bool appliedForcesCleared = true;
+  for (int bodyId = 0; bodyId < firstWorld.model().nbody; ++bodyId) {
+    for (int component = 0; component < kSpatialForceDimensions; ++component) {
+      if (firstWorld.data().xfrc_applied[kSpatialForceDimensions * bodyId + component] != 0.0)
+        appliedForcesCleared = false;
+    }
+  }
+
+  const double requiredHeight = initialReferencePosition[2] + 0.20;
+  const bool physicalLiftPassed = highestBoxHeight >= requiredHeight;
+  const bool baselineHashDiffers = verification::hashState(firstWorld.model(), firstWorld.data()) != verification::hashState(baselineWorld.model(), baselineWorld.data());
+  const bool passed = physicalLiftPassed && appliedForcesCleared && baselineHashDiffers;
+  std::printf("perturb: given a journaled grab, +0.50 m move, and release on drop_box, then peak height %.3f m "
+              "(need >= %.3f), release forces cleared %s, bit-exact twin replay and different no-perturbation hash: %s\n",
+              highestBoxHeight, requiredHeight, appliedForcesCleared ? "yes" : "no", passed ? "PASS" : "FAIL");
   return passed;
 }
 
@@ -1117,6 +1228,7 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
 // runs at startup, before main.
 const bool registered = [] {
   verification::registerScenario("smoke", &scenarioSmoke);
+  verification::registerScenario("perturb", &scenarioPerturb);
   verification::registerScenario("determinism", &scenarioDeterminism);
   verification::registerScenario("stand", &scenarioStand);
   verification::registerScenario("sanity", &scenarioSanity);
