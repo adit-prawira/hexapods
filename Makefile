@@ -12,6 +12,7 @@ run: build
 
 test: build
 	$(BUILD_DIR)/hexapods --model models/scene.xml --scenario smoke
+	$(BUILD_DIR)/hexapods --model models/scene.xml --scenario perturb
 	$(BUILD_DIR)/hexapods --scenario determinism
 	$(BUILD_DIR)/hexapods --scenario stand
 	$(BUILD_DIR)/hexapods --scenario sanity

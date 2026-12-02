@@ -3,11 +3,12 @@
 #include "events/journal.hpp"
 #include "presentation/camera.hpp"
 #include "presentation/keyboard.hpp"
+#include "presentation/mouse.hpp"
+
 #include "session/clock.hpp"
 #include "world/world.hpp"
 #include <GLFW/glfw3.h>
 #include <cstdint>
-#include <memory>
 #include <mujoco/mujoco.h>
 
 struct WindowState;
@@ -35,7 +36,14 @@ private:
   void commandGait(GaitParameters::Gait gait);
   void switchPose();
 
+  void updatePerturbation();
+  void startPerturbation();
+  void movePerturbation();
+  void stopPerturbation();
+  void journalPerturbation(const char* action);
+
   void updateCamera();
+
   void toggleDriveMode();
   void toggleActuator();
   void applyTeleopCommands();
@@ -57,15 +65,12 @@ private:
   Control& control_;
   Camera camera_;
   Keyboard keyboard_;
+  std::unique_ptr<Mouse> mouse_;
   GLFWwindow* window_ = nullptr;
-  std::unique_ptr<WindowState> windowState_;
   mjvOption option_{};
   mjvPerturb perturb_{};
   mjvScene scene_{};
   mjrContext context_{};
-
-  double previousMouseX_ = 0.0;
-  double previousMouseY_ = 0.0;
 
   uint64_t totalSteps_ = 0;
 };

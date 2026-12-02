@@ -41,6 +41,7 @@ add_executable(hexapods
   src/events/journal.cpp
   src/presentation/viewer.cpp
   src/presentation/keyboard.cpp
+  src/presentation/mouse.cpp
   src/verification/scenario.cpp
   tests/scenarios.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp

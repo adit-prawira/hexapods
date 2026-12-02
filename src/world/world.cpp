@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mujoco/mjtype.h>
+#include <mujoco/mjvisualize.h>
 #include <stdexcept>
 #include <string>
 
@@ -28,6 +29,11 @@ World::World(const std::string& modelPath) {
 World::~World() {
   mj_deleteData(data_);
   mj_deleteModel(model_);
+}
+
+void World::applyPertubationForce(const mjvPerturb& perturb) {
+  mju_zero(data_->xfrc_applied, kSpatialForceDimensions * model_->nbody);
+  mjv_applyPerturbForce(model_, data_, &perturb);
 }
 
 void World::step() {
