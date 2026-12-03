@@ -8,6 +8,7 @@
 #include "presentation/viewer.hpp"
 #include "session/clock.hpp"
 #include "verification/scenario.hpp"
+#include "world/terrain.hpp"
 #include "world/world.hpp"
 
 namespace {
@@ -61,7 +62,7 @@ int main(int argc, char** argv) {
     Control control(world);
     control.startWalking();
 
-    journal.open(journalPath, modelPath, world.timestep(), seed);
+    journal.open(journalPath, modelPath, world.terrain().dependencies(), world.timestep(), seed);
 
     world.disabledActuation();
     journal.append({0, InputEvent::Type::Toggle, "Actuator OFF"});

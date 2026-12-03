@@ -1,4 +1,5 @@
 #pragma once
+#include "world/terrain.hpp"
 #include <cstdint>
 #include <mujoco/mujoco.h>
 #include <string>
@@ -22,6 +23,7 @@ public:
   void reset();
 
   const mjModel& model() const { return *model_; }
+  const Terrain& terrain() const { return terrain_; }
   const mjData& data() const { return *data_; }
   mjData& renderData() { return *data_; }
   double timestep() const { return model_->opt.timestep; }
@@ -49,6 +51,8 @@ private:
   // Throws when model has no trunk. Trunk observation can only be asked
   // of a world that has one
   void checkTrunkRequirement() const;
+
+  Terrain terrain_;
   mjModel* model_ = nullptr;
   mjData* data_ = nullptr;
 

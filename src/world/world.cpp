@@ -7,13 +7,7 @@
 #include <stdexcept>
 #include <string>
 
-World::World(const std::string& modelPath) {
-  char error[1024] = "";
-  model_ = mj_loadXML(modelPath.c_str(), nullptr, error, sizeof(error));
-  if (!model_) {
-    throw std::runtime_error("mj_loadXML failed for '" + modelPath + "': " + error);
-  }
-
+World::World(const std::string& modelPath) : terrain_(modelPath), model_(terrain_.model()) {
   data_ = mj_makeData(model_);
   // Compute derived quantities (body positions, etc.) so the world is in a
   // consistent, observable state from construction — before any step.
@@ -26,10 +20,7 @@ World::World(const std::string& modelPath) {
     startTrunkXPosition_ = data_->xpos[kSpatialDimensions * trunkBodyId_];
 }
 
-World::~World() {
-  mj_deleteData(data_);
-  mj_deleteModel(model_);
-}
+World::~World() { mj_deleteData(data_); }
 
 void World::applyPertubationForce(const mjvPerturb& perturb) {
   mju_zero(data_->xfrc_applied, kSpatialForceDimensions * model_->nbody);
