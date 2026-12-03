@@ -13,6 +13,19 @@ run: build
 test: build
 	$(BUILD_DIR)/hexapods --model models/scene.xml --scenario smoke
 	$(BUILD_DIR)/hexapods --model models/scene.xml --scenario perturb
+	$(BUILD_DIR)/hexapods --model models/hexapod.xml --scenario terrain-morphology
+	$(BUILD_DIR)/hexapods --model models/ramp.xml --scenario terrain-morphology
+	$(BUILD_DIR)/hexapods --model models/staircase.xml --scenario terrain-morphology
+	$(BUILD_DIR)/hexapods --model models/ramp.xml --scenario terrain-ramp
+	$(BUILD_DIR)/hexapods --model models/staircase.xml --scenario terrain-staircase
+	$(BUILD_DIR)/hexapods --model models/hexapod.xml --scenario terrain-stand
+	$(BUILD_DIR)/hexapods --model models/ramp.xml --scenario terrain-stand
+	$(BUILD_DIR)/hexapods --model models/staircase.xml --scenario terrain-stand
+	$(BUILD_DIR)/hexapods --scenario fingerprint-include
+	$(BUILD_DIR)/hexapods --scenario fingerprint-asset
+	$(BUILD_DIR)/hexapods --scenario fingerprint-order
+	$(BUILD_DIR)/hexapods --scenario fingerprint-relocation
+	$(BUILD_DIR)/hexapods --scenario fingerprint-missing-asset
 	$(BUILD_DIR)/hexapods --scenario determinism
 	$(BUILD_DIR)/hexapods --scenario stand
 	$(BUILD_DIR)/hexapods --scenario sanity

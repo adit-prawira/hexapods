@@ -37,6 +37,7 @@ add_executable(hexapods
   src/main.cpp
   src/control/control.cpp
   src/world/world.cpp
+  src/world/terrain.cpp
   src/session/clock.cpp
   src/events/journal.cpp
   src/presentation/viewer.cpp

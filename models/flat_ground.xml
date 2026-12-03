@@ -1,0 +1,28 @@
+<mujocoinclude>
+  <!-- Scene-wide settings precede the robot include: joint ranges, control
+       ranges, and euler angles in the robot are expressed in radians. -->
+  <compiler angle="radian"/>
+
+  <!-- Determinism contract: fixed timestep, nothing random. -->
+  <option timestep="0.002"/>
+  <statistic center="0 0 0.2" extent="1.2"/>
+
+  <asset>
+    <texture name="floor_checker" type="2d" builtin="checker" rgb1="0.24 0.25 0.27"
+             rgb2="0.20 0.21 0.23" width="512" height="512"/>
+    <material name="floor_mat" texture="floor_checker" texuniform="true" texrepeat="8 8"/>
+  </asset>
+
+  <visual>
+    <headlight ambient="0.4 0.4 0.4" diffuse="0.5 0.5 0.5" specular="0.1 0.1 0.1"/>
+  </visual>
+
+  <worldbody>
+    <light name="top" pos="0 0 3" dir="0 0 -1" directional="true"/>
+    <light name="fill" pos="-2 -1.5 2.5" dir="0.5 0.4 -1" directional="true"/>
+
+    <!-- Terrain is bit 1, robot is bit 2. -->
+    <geom name="floor" type="plane" size="5 5 0.1" material="floor_mat"
+          contype="1" conaffinity="2"/>
+  </worldbody>
+</mujocoinclude>

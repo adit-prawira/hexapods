@@ -1,0 +1,19 @@
+<mujoco model="hexapod staircase">
+  <include file="flat_ground.xml"/>
+  <include file="hexapod_robot.xml"/>
+
+  <asset>
+    <material name="staircase_mat" rgba="0.20 0.55 0.85 1" roughness="0.7"/>
+  </asset>
+
+  <worldbody>
+    <!-- Two 0.4 m treads beginning at x=0.8. Each rise is 0.10 m:
+         step1 top z=0.10, step2 top z=0.20. -->
+    <geom name="step1" type="box"
+          pos="1.0 0 0.05" size="0.2 0.75 0.05"
+          material="staircase_mat" contype="1" conaffinity="2"/>
+    <geom name="step2" type="box"
+          pos="1.4 0 0.10" size="0.2 0.75 0.10"
+          material="staircase_mat" contype="1" conaffinity="2"/>
+  </worldbody>
+</mujoco>

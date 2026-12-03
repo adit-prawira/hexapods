@@ -56,6 +56,26 @@ There are no other dependencies. The binary finds MuJoCo through the
   committing; CI enforces it)
 - `make clean` — remove `build/` (the next build re-fetches ImGui)
 
+## Terrain scenes
+
+Build with `make build`, then select a terrain scene at launch:
+
+```bash
+# Flat ground (default)
+./build/hexapods --model models/hexapod.xml
+
+# Amber 20° ramp
+./build/hexapods --model models/ramp.xml
+
+# Blue staircase with two 10 cm rises
+./build/hexapods --model models/staircase.xml
+```
+
+The ramp and stairs start at `x = 0.8 m`, ahead of the robot. Orbit or zoom the
+camera to inspect them, and enable **actuators** in the HUD to walk toward them.
+Terrain is selected at startup; switching scenes without restarting is not yet
+available.
+
 ## Third-party code
 
 Dear ImGui (the HUD) is fetched at configure time (CMake `FetchContent`),

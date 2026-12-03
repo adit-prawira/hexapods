@@ -2,20 +2,26 @@
 // "given [scenario], then [expectation]". Gates self-register with the
 // Verification harness at startup; `make test` runs them.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <map>
 #include <numbers>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "control/control.hpp"
 #include "events/input_event.hpp"
+#include "events/journal.hpp"
 #include "verification/scenario.hpp"
+#include "world/terrain.hpp"
 #include "world/world.hpp"
 
 namespace {
@@ -1224,6 +1230,287 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
   return passed;
 }
 
+bool near(double actual, double expected) { return std::abs(actual - expected) <= 1e-6; }
+
+// Given any terrain scene built from the shared robot include, then the
+// hexapod keeps its named joints and actuators, fixed timestep, spawn pose,
+// and contact masks.
+bool scenarioTerrainMorphology(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  const mjModel& model = world.model();
+  const mjData& data = world.data();
+
+  const int trunkBody = mj_name2id(&model, mjOBJ_BODY, "trunk");
+  const int floorGeometry = mj_name2id(&model, mjOBJ_GEOM, "floor");
+  if (trunkBody < 0 || floorGeometry < 0) {
+    std::printf("terrain-morphology: FAIL - trunk or floor missing from %s\n", modelPath.c_str());
+    return false;
+  }
+
+  bool passed = model.nu == 18 && model.njnt == 19 && world.timestep() == 0.002;
+  passed = passed && model.geom_contype[floorGeometry] == 1 && model.geom_conaffinity[floorGeometry] == 2;
+  passed = passed && near(data.xpos[3 * trunkBody], 0.0) && near(data.xpos[3 * trunkBody + 1], 0.0) && near(data.xpos[3 * trunkBody + 2], 0.30);
+  passed = passed && near(data.xquat[4 * trunkBody], 1.0) && near(data.xquat[4 * trunkBody + 1], 0.0) && near(data.xquat[4 * trunkBody + 2], 0.0) &&
+           near(data.xquat[4 * trunkBody + 3], 0.0);
+
+  constexpr std::array<const char*, 3> jointNames{"coxa", "femur", "tibia"};
+  for (int leg = 0; leg < 6; ++leg) {
+    for (const char* jointName : jointNames) {
+      const std::string qualifiedName = "leg" + std::to_string(leg) + "_" + jointName;
+      passed = passed && mj_name2id(&model, mjOBJ_JOINT, qualifiedName.c_str()) >= 0;
+      passed = passed && mj_name2id(&model, mjOBJ_ACTUATOR, qualifiedName.c_str()) >= 0;
+    }
+
+    const std::string footName = "leg" + std::to_string(leg) + "_foot";
+    const int footGeometry = mj_name2id(&model, mjOBJ_GEOM, footName.c_str());
+    passed = passed && footGeometry >= 0;
+    if (footGeometry >= 0)
+      passed = passed && model.geom_contype[footGeometry] == 2 && model.geom_conaffinity[footGeometry] == 1;
+  }
+
+  std::printf("terrain-morphology: given %s, then 18 named actuator/joint chains, timestep %.3f, spawn/contact preservation: %s\n", modelPath.c_str(), world.timestep(),
+              passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the ramp scene, then its visible amber box starts at x=0.8 m, rises
+// at 20 degrees, spans a 2.0 m horizontal run, and uses terrain contact masks.
+bool scenarioTerrainRamp(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  const mjModel& model = world.model();
+  const int rampBody = mj_name2id(&model, mjOBJ_BODY, "ramp");
+  const int rampGeometry = mj_name2id(&model, mjOBJ_GEOM, "ramp_geom");
+  const int rampMaterial = mj_name2id(&model, mjOBJ_MATERIAL, "ramp_mat");
+  if (rampBody < 0 || rampGeometry < 0 || rampMaterial < 0) {
+    std::printf("terrain-ramp: FAIL - ramp body, geometry, or material missing\n");
+    return false;
+  }
+
+  bool passed = model.geom_type[rampGeometry] == mjGEOM_BOX;
+  passed = passed && near(model.body_pos[3 * rampBody], 0.8) && near(model.body_pos[3 * rampBody + 1], 0.0) && near(model.body_pos[3 * rampBody + 2], 0.0);
+  passed = passed && near(model.body_quat[4 * rampBody], 0.984807753012208) && near(model.body_quat[4 * rampBody + 1], 0.0) &&
+           near(model.body_quat[4 * rampBody + 2], -0.173648177666930) && near(model.body_quat[4 * rampBody + 3], 0.0);
+  passed = passed && near(model.geom_pos[3 * rampGeometry], 1.064178) && near(model.geom_pos[3 * rampGeometry + 1], 0.0) && near(model.geom_pos[3 * rampGeometry + 2], -0.025);
+  passed = passed && near(model.geom_size[3 * rampGeometry], 1.064178) && near(model.geom_size[3 * rampGeometry + 1], 0.75) && near(model.geom_size[3 * rampGeometry + 2], 0.025);
+  passed = passed && model.geom_contype[rampGeometry] == 1 && model.geom_conaffinity[rampGeometry] == 2;
+  passed = passed && near(model.mat_rgba[4 * rampMaterial], 0.95) && near(model.mat_rgba[4 * rampMaterial + 1], 0.55) && near(model.mat_rgba[4 * rampMaterial + 2], 0.10) &&
+           near(model.mat_rgba[4 * rampMaterial + 3], 1.0);
+
+  std::printf("terrain-ramp: given the ramp scene, then 20-degree amber geometry at x=0.8 m with terrain contacts: %s\n", passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the staircase scene, then its visible blue steps have 0.4 m treads,
+// 0.10 m rises, and terrain contact masks.
+bool scenarioTerrainStaircase(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  const mjModel& model = world.model();
+  const int staircaseMaterial = mj_name2id(&model, mjOBJ_MATERIAL, "staircase_mat");
+  if (staircaseMaterial < 0) {
+    std::printf("terrain-staircase: FAIL - staircase material missing\n");
+    return false;
+  }
+
+  bool passed = near(model.mat_rgba[4 * staircaseMaterial], 0.20) && near(model.mat_rgba[4 * staircaseMaterial + 1], 0.55) &&
+                near(model.mat_rgba[4 * staircaseMaterial + 2], 0.85) && near(model.mat_rgba[4 * staircaseMaterial + 3], 1.0);
+  constexpr std::array<double, 2> centerX{1.0, 1.4};
+  constexpr std::array<double, 2> halfHeight{0.05, 0.10};
+  constexpr std::array<const char*, 2> stepNames{"step1", "step2"};
+
+  for (int step = 0; step < 2; ++step) {
+    const int geometry = mj_name2id(&model, mjOBJ_GEOM, stepNames[step]);
+    passed = passed && geometry >= 0;
+    if (geometry < 0)
+      continue;
+
+    passed = passed && model.geom_type[geometry] == mjGEOM_BOX;
+    passed = passed && near(model.geom_pos[3 * geometry], centerX[step]) && near(model.geom_pos[3 * geometry + 1], 0.0) && near(model.geom_pos[3 * geometry + 2], halfHeight[step]);
+    passed = passed && near(model.geom_size[3 * geometry], 0.2) && near(model.geom_size[3 * geometry + 1], 0.75) && near(model.geom_size[3 * geometry + 2], halfHeight[step]);
+    passed = passed && model.geom_contype[geometry] == 1 && model.geom_conaffinity[geometry] == 2;
+  }
+
+  std::printf("terrain-staircase: given the staircase scene, then two blue 0.4 m treads with 0.10 m rises and terrain contacts: %s\n", passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given any terrain scene at its flat spawn, then the hexapod completes a
+// short stand-up and holds tight joint tracking for one further second.
+bool scenarioTerrainStand(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  Control control(world);
+  control.holdStandPose();
+
+  constexpr int standUpSteps = 2000;
+  constexpr int holdSteps = 500;
+  for (int step = 0; step < standUpSteps; ++step)
+    world.step();
+
+  double worstTrackingError = 0.0;
+  double lowestTrunkHeight = 2.0;
+  for (int step = 0; step < holdSteps; ++step) {
+    world.step();
+    worstTrackingError = std::max(worstTrackingError, world.maxJointTrackingError());
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+  }
+
+  const bool passed = worstTrackingError < 0.05 && lowestTrunkHeight >= 0.10;
+  std::printf("terrain-stand: given %s at flat spawn, then 1.0 s settled stand has tracking %.3f rad (need < 0.050), lowest trunk %.3f m (need >= 0.100): %s\n", modelPath.c_str(),
+              worstTrackingError, lowestTrunkHeight, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+class FingerprintFixture {
+public:
+  explicit FingerprintFixture(const std::string& scenarioName) {
+    const auto uniqueSuffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    directory_ = std::filesystem::temp_directory_path() / ("hexapods-" + scenarioName + "-" + std::to_string(uniqueSuffix));
+    std::filesystem::create_directories(directory_ / "models");
+
+    constexpr std::array<const char*, 7> modelFiles{
+        "hexapod.xml", "flat_ground.xml", "hexapod_robot.xml", "trunk.obj", "femur.obj", "tibia.obj", "foot.obj",
+    };
+    for (const char* filename : modelFiles)
+      std::filesystem::copy_file(std::filesystem::path("models") / filename, directory_ / "models" / filename);
+  }
+
+  ~FingerprintFixture() {
+    std::error_code error;
+    std::filesystem::remove_all(directory_, error);
+  }
+
+  FingerprintFixture(const FingerprintFixture&) = delete;
+  FingerprintFixture& operator=(const FingerprintFixture&) = delete;
+
+  std::string modelPath() const { return (directory_ / "models" / "hexapod.xml").string(); }
+  std::filesystem::path includedXml() const { return directory_ / "models" / "hexapod_robot.xml"; }
+  std::filesystem::path trunkMesh() const { return directory_ / "models" / "trunk.obj"; }
+  std::filesystem::path footMesh() const { return directory_ / "models" / "foot.obj"; }
+  std::filesystem::path journalPath(const std::string& name) const { return directory_ / (name + ".journal"); }
+
+  void appendText(const std::filesystem::path& path, const std::string& text) const {
+    std::ofstream output(path, std::ios::app | std::ios::binary);
+    if (!output)
+      throw std::runtime_error("test fixture cannot append to '" + path.string() + "'");
+    output << text;
+  }
+
+private:
+  std::filesystem::path directory_;
+};
+
+uint64_t readJournalFingerprint(const std::filesystem::path& journalPath) {
+  std::ifstream input(journalPath);
+  if (!input)
+    throw std::runtime_error("test cannot read journal '" + journalPath.string() + "'");
+
+  std::string line;
+  std::getline(input, line);
+  std::getline(input, line);
+  std::istringstream modelLine(line);
+  std::string label;
+  std::string recordedModelPath;
+  std::string hexadecimalFingerprint;
+  modelLine >> label >> recordedModelPath >> hexadecimalFingerprint;
+  if (label != "model" || hexadecimalFingerprint.empty())
+    throw std::runtime_error("test found malformed model line in '" + journalPath.string() + "'");
+  return std::stoull(hexadecimalFingerprint, nullptr, 16);
+}
+
+uint64_t recordFingerprint(const std::string& modelPath, const std::vector<std::string>& dependencies, const std::filesystem::path& journalPath) {
+  Journal journal;
+  journal.open(journalPath.string(), modelPath, dependencies, 0.002, 0);
+  journal.close();
+  return readJournalFingerprint(journalPath);
+}
+
+// Given a change inside an included MJCF file while the root XML stays
+// unchanged, then the journal's model fingerprint changes.
+bool scenarioFingerprintInclude(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture fixture("fingerprint-include");
+  const std::string modelPath = fixture.modelPath();
+  const uint64_t baselineFingerprint = recordFingerprint(modelPath, Terrain(modelPath).dependencies(), fixture.journalPath("baseline"));
+
+  fixture.appendText(fixture.includedXml(), "\n<!-- included XML fingerprint change -->\n");
+  const uint64_t changedFingerprint = recordFingerprint(modelPath, Terrain(modelPath).dependencies(), fixture.journalPath("changed"));
+
+  const bool passed = baselineFingerprint != changedFingerprint;
+  std::printf("fingerprint-include: given an included XML edit with unchanged root XML, then fingerprint %016llx -> %016llx: %s\n",
+              static_cast<unsigned long long>(baselineFingerprint), static_cast<unsigned long long>(changedFingerprint), passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given a change inside a referenced mesh while every XML file stays
+// unchanged, then the journal's model fingerprint changes.
+bool scenarioFingerprintAsset(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture fixture("fingerprint-asset");
+  const std::string modelPath = fixture.modelPath();
+  const uint64_t baselineFingerprint = recordFingerprint(modelPath, Terrain(modelPath).dependencies(), fixture.journalPath("baseline"));
+
+  fixture.appendText(fixture.trunkMesh(), "\n# mesh fingerprint change\n");
+  const uint64_t changedFingerprint = recordFingerprint(modelPath, Terrain(modelPath).dependencies(), fixture.journalPath("changed"));
+
+  const bool passed = baselineFingerprint != changedFingerprint;
+  std::printf("fingerprint-asset: given a referenced mesh edit with unchanged XML, then fingerprint %016llx -> %016llx: %s\n", static_cast<unsigned long long>(baselineFingerprint),
+              static_cast<unsigned long long>(changedFingerprint), passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given MuJoCo's dependencies supplied in a different order, then the journal
+// writes the same fingerprint because model identity is order-independent.
+bool scenarioFingerprintOrder(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture fixture("fingerprint-order");
+  const std::string modelPath = fixture.modelPath();
+  Terrain terrain(modelPath);
+  std::vector<std::string> reversedDependencies = terrain.dependencies();
+  std::reverse(reversedDependencies.begin(), reversedDependencies.end());
+
+  const uint64_t orderedFingerprint = recordFingerprint(modelPath, terrain.dependencies(), fixture.journalPath("ordered"));
+  const uint64_t reversedFingerprint = recordFingerprint(modelPath, reversedDependencies, fixture.journalPath("reversed"));
+  const bool passed = terrain.dependencies().size() == 7 && orderedFingerprint == reversedFingerprint;
+
+  std::printf("fingerprint-order: given seven dependencies reversed, then identical fingerprint %016llx: %s\n", static_cast<unsigned long long>(orderedFingerprint),
+              passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given two identical model trees at different absolute paths, then their
+// fingerprints match because checkout location is not model identity.
+bool scenarioFingerprintRelocation(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture firstFixture("fingerprint-relocation-first");
+  FingerprintFixture secondFixture("fingerprint-relocation-second");
+  const std::string firstModelPath = firstFixture.modelPath();
+  const std::string secondModelPath = secondFixture.modelPath();
+
+  const uint64_t firstFingerprint = recordFingerprint(firstModelPath, Terrain(firstModelPath).dependencies(), firstFixture.journalPath("journal"));
+  const uint64_t secondFingerprint = recordFingerprint(secondModelPath, Terrain(secondModelPath).dependencies(), secondFixture.journalPath("journal"));
+  const bool passed = firstFingerprint == secondFingerprint;
+
+  std::printf("fingerprint-relocation: given identical model trees at different absolute paths, then identical fingerprint %016llx: %s\n",
+              static_cast<unsigned long long>(firstFingerprint), passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given a referenced asset that disappears after dependency discovery, then
+// journal creation reports the unreadable dependency instead of hashing a
+// partial model identity.
+bool scenarioFingerprintMissingAsset(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture fixture("fingerprint-missing-asset");
+  const std::string modelPath = fixture.modelPath();
+  Terrain terrain(modelPath);
+  const std::vector<std::string> dependencies = terrain.dependencies();
+  std::filesystem::remove(fixture.footMesh());
+
+  bool rejectedMissingAsset = false;
+  try {
+    recordFingerprint(modelPath, dependencies, fixture.journalPath("missing"));
+  } catch (const std::runtime_error&) {
+    rejectedMissingAsset = true;
+  }
+
+  std::printf("fingerprint-missing-asset: given a referenced asset removed after discovery, then journal rejects missing dependency: %s\n", rejectedMissingAsset ? "PASS" : "FAIL");
+  return rejectedMissingAsset;
+}
+
 // Self-registration: the gates exist in the suite because this initializer
 // runs at startup, before main.
 const bool registered = [] {
@@ -1241,6 +1528,15 @@ const bool registered = [] {
   verification::registerScenario("sit-stand", &scenarioSitStand);
   verification::registerScenario("square-course", &scenarioSquareCourse);
   verification::registerScenario("dance", &scenarioDance);
+  verification::registerScenario("terrain-morphology", &scenarioTerrainMorphology);
+  verification::registerScenario("terrain-ramp", &scenarioTerrainRamp);
+  verification::registerScenario("terrain-staircase", &scenarioTerrainStaircase);
+  verification::registerScenario("terrain-stand", &scenarioTerrainStand);
+  verification::registerScenario("fingerprint-include", &scenarioFingerprintInclude);
+  verification::registerScenario("fingerprint-asset", &scenarioFingerprintAsset);
+  verification::registerScenario("fingerprint-order", &scenarioFingerprintOrder);
+  verification::registerScenario("fingerprint-relocation", &scenarioFingerprintRelocation);
+  verification::registerScenario("fingerprint-missing-asset", &scenarioFingerprintMissingAsset);
   return true;
 }();
 

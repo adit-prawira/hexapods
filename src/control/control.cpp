@@ -364,6 +364,7 @@ double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, cons
   const double swingProgress = (legPhase - dutyFactor) / (1.0 - dutyFactor);
   return -coxaSweep * std::cos(std::numbers::pi * swingProgress);
 }
+
 double Control::calculateCommandedStride(int legId) const {
   if (isAutomatic())
     return parameters_.stride;

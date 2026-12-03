@@ -1,0 +1,20 @@
+<mujoco model="hexapod ramp">
+  <include file="flat_ground.xml"/>
+  <include file="hexapod_robot.xml"/>
+
+  <asset>
+    <material name="ramp_mat" rgba="0.95 0.55 0.10 1" roughness="0.7"/>
+  </asset>
+
+  <worldbody>
+    <!-- The body origin is the ramp's lower top edge. Its local x-axis rises
+         at 20 degrees, and the geom's top face lies on local z=0. A slope
+         length of 2.128356 m gives a 2.0 m horizontal run. -->
+    <body name="ramp" pos="0.8 0 0" euler="0 -0.349066 0">
+      <geom name="ramp_geom" type="box"
+            pos="1.064178 0 -0.025"
+            size="1.064178 0.75 0.025"
+            material="ramp_mat" contype="1" conaffinity="2"/>
+    </body>
+  </worldbody>
+</mujoco>
