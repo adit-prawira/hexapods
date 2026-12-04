@@ -2,7 +2,6 @@
 #include "world/world.hpp"
 #include <array>
 #include <mujoco/mjmodel.h>
-#include <string>
 
 struct GaitParameters {
   enum class Gait { Tripod, Ripple, Wave };
@@ -28,7 +27,7 @@ public:
     constexpr DriveMode(Enum v) noexcept : value(v) {}
     constexpr operator Enum() const noexcept { return value; }
 
-    const std::string toString() const noexcept {
+    const char* toString() const noexcept {
       switch (value) {
       case Automatic:
         return "automatic";
@@ -62,9 +61,11 @@ public:
   void useAutomaticDriveMode();
   void useManualDriveMode();
 
-  void update();
   GaitParameters& gaitParameters() { return parameters_; }
+
+  void update();
   void resetGaitParameters();
+  void resetForNewModel();
 
 private:
   static constexpr int kLegCount = 6;
@@ -83,6 +84,8 @@ private:
     double phase = 0.0;
     int stepsElapsed = 0;
   };
+
+  void rebindModel();
 
   int findLegBodyIdBy(const mjModel& model, int legId) const;
   int findFemurBodyIdBy(const mjModel& model, int legId) const;

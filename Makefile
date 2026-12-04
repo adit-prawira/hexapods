@@ -26,6 +26,11 @@ test: build
 	$(BUILD_DIR)/hexapods --scenario fingerprint-order
 	$(BUILD_DIR)/hexapods --scenario fingerprint-relocation
 	$(BUILD_DIR)/hexapods --scenario fingerprint-missing-asset
+	$(BUILD_DIR)/hexapods --scenario terrain-switch
+	$(BUILD_DIR)/hexapods --scenario terrain-switch-no-op
+	$(BUILD_DIR)/hexapods --scenario terrain-switch-rollback
+	$(BUILD_DIR)/hexapods --scenario terrain-switch-journal
+	$(BUILD_DIR)/hexapods --scenario journal-event-types
 	$(BUILD_DIR)/hexapods --scenario determinism
 	$(BUILD_DIR)/hexapods --scenario stand
 	$(BUILD_DIR)/hexapods --scenario sanity

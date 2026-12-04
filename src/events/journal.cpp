@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <ios>
+#include <mujoco/mjspec.h>
+#include <mujoco/mujoco.h>
 
 namespace {
 constexpr uint64_t kInitialHash = 1469598103934665603ull;
@@ -59,6 +61,14 @@ uint64_t hasModel(const std::string& modelPath, const std::vector<std::string>& 
 }
 } // namespace
 
+uint64_t Journal::modelFingerprint(const std::string& modelPath) {
+  mjStringVec dependencies;
+  mju_getXMLDependencies(modelPath.c_str(), &dependencies);
+  return hasModel(modelPath, dependencies);
+}
+
+uint64_t Journal::modelFingerprint(const std::string& modelPath, const std::vector<std::string>& dependencies) { return hasModel(modelPath, dependencies); }
+
 void Journal::open(const std::string& path, const std::string& modelPath, const std::vector<std::string>& dependencies, double timestep, uint64_t seed) {
   const uint64_t modelFingerprint = hasModel(modelPath, dependencies);
   output_.open(path, std::ios::out | std::ios::trunc);
@@ -72,7 +82,7 @@ void Journal::append(const InputEvent& event) {
   if (!output_.is_open())
     return;
 
-  output_ << event.stepIndex << " " << static_cast<char>(event.type) << " " << event.payload << "\n";
+  output_ << event.stepIndex << " " << event.type.toString() << " " << event.payload << "\n";
 }
 
 void Journal::close() {

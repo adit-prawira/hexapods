@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -20,6 +21,7 @@
 #include "control/control.hpp"
 #include "events/input_event.hpp"
 #include "events/journal.hpp"
+#include "session/terrain_switch.hpp"
 #include "verification/scenario.hpp"
 #include "world/terrain.hpp"
 #include "world/world.hpp"
@@ -28,7 +30,7 @@ namespace {
 
 // The teleop interpreter shared by the gates: it turns journaled Key and
 // DriveMode events into the same commands the viewer produces. Key payloads
-// are "<key>press"/"<key>release" and DriveMode payloads are "manual"/
+// are "<key> press"/"<key> release" and DriveMode payloads are "manual"/
 // "automatic" — the exact tokens the viewer journals. Q turns left (negative
 // turnRate), E turns right; a mode switch clears the held set because the
 // viewer re-edges held keys as fresh presses on every switch.
@@ -62,9 +64,14 @@ void applyTeleopEvent(Control& control, TeleopHeldKeys& heldKeys, const InputEve
   if (event.type != InputEvent::Type::Key)
     return;
 
-  const std::string& payload = event.payload;
-  const bool isPress = payload.size() > 5 && payload.compare(payload.size() - 5, 5, "press") == 0;
-  const std::string key = payload.substr(0, payload.size() - (isPress ? 5 : 7));
+  std::istringstream payload(event.payload);
+  std::string key;
+  std::string action;
+  payload >> key >> action;
+  if (action != "press" && action != "release")
+    return;
+
+  const bool isPress = action == "press";
   if (key == "w")
     heldKeys.forward = isPress;
   else if (key == "s")
@@ -429,12 +436,12 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
       {900, InputEvent::Type::Slider, "speed 2.0"},
       {1200, InputEvent::Type::Pose, "stand"},
       {1800, InputEvent::Type::DriveMode, "manual"},
-      {1850, InputEvent::Type::Key, "wpress"},
-      {2000, InputEvent::Type::Key, "wrelease"},
-      {2050, InputEvent::Type::Key, "apress"},
-      {2200, InputEvent::Type::Key, "arelease"},
-      {2250, InputEvent::Type::Key, "qpress"},
-      {2400, InputEvent::Type::Key, "qrelease"},
+      {1850, InputEvent::Type::Key, "w press"},
+      {2000, InputEvent::Type::Key, "w release"},
+      {2050, InputEvent::Type::Key, "a press"},
+      {2200, InputEvent::Type::Key, "a release"},
+      {2250, InputEvent::Type::Key, "q press"},
+      {2400, InputEvent::Type::Key, "q release"},
       {2450, InputEvent::Type::DriveMode, "automatic"},
       {2600, InputEvent::Type::Dance, "start"},
       {3000, InputEvent::Type::Dance, "stop"},
@@ -909,16 +916,16 @@ bool scenarioSitStand(const std::string& modelPath, uint64_t /*seed*/) {
 // geometry and commanded values, not code outputs.
 bool scenarioSquareCourse(const std::string& modelPath, uint64_t /*seed*/) {
   const std::vector<InputEvent> courseSession{
-      {2000, InputEvent::Type::DriveMode, "manual"}, {2100, InputEvent::Type::Key, "wpress"},        {3100, InputEvent::Type::Key, "wrelease"},
-      {3200, InputEvent::Type::Key, "qpress"},       {3850, InputEvent::Type::Key, "qrelease"},      {3950, InputEvent::Type::Key, "wpress"},
-      {4950, InputEvent::Type::Key, "wrelease"},     {5050, InputEvent::Type::Key, "qpress"},        {5700, InputEvent::Type::Key, "qrelease"},
-      {5800, InputEvent::Type::Key, "wpress"},       {6800, InputEvent::Type::Key, "wrelease"},      {6900, InputEvent::Type::Key, "qpress"},
-      {7550, InputEvent::Type::Key, "qrelease"},     {7650, InputEvent::Type::Key, "wpress"},        {8650, InputEvent::Type::Key, "wrelease"},
-      {8750, InputEvent::Type::Key, "qpress"},       {9400, InputEvent::Type::Key, "qrelease"},      {9500, InputEvent::Type::Key, "apress"},
-      {11000, InputEvent::Type::Key, "arelease"},    {11100, InputEvent::Type::Key, "dpress"},       {12600, InputEvent::Type::Key, "drelease"},
-      {12700, InputEvent::Type::Key, "spress"},      {13450, InputEvent::Type::Key, "srelease"},     {13550, InputEvent::Type::Key, "wpress"},
-      {14300, InputEvent::Type::Key, "wrelease"},    {14400, InputEvent::Type::Slider, "speed 2.0"}, {14500, InputEvent::Type::Key, "qpress"},
-      {15800, InputEvent::Type::Key, "qrelease"},    {15900, InputEvent::Type::Slider, "speed 1.0"},
+      {2000, InputEvent::Type::DriveMode, "manual"}, {2100, InputEvent::Type::Key, "w press"},       {3100, InputEvent::Type::Key, "w release"},
+      {3200, InputEvent::Type::Key, "q press"},      {3850, InputEvent::Type::Key, "q release"},     {3950, InputEvent::Type::Key, "w press"},
+      {4950, InputEvent::Type::Key, "w release"},    {5050, InputEvent::Type::Key, "q press"},       {5700, InputEvent::Type::Key, "q release"},
+      {5800, InputEvent::Type::Key, "w press"},      {6800, InputEvent::Type::Key, "w release"},     {6900, InputEvent::Type::Key, "q press"},
+      {7550, InputEvent::Type::Key, "q release"},    {7650, InputEvent::Type::Key, "w press"},       {8650, InputEvent::Type::Key, "w release"},
+      {8750, InputEvent::Type::Key, "q press"},      {9400, InputEvent::Type::Key, "q release"},     {9500, InputEvent::Type::Key, "a press"},
+      {11000, InputEvent::Type::Key, "a release"},   {11100, InputEvent::Type::Key, "d press"},      {12600, InputEvent::Type::Key, "d release"},
+      {12700, InputEvent::Type::Key, "s press"},     {13450, InputEvent::Type::Key, "s release"},    {13550, InputEvent::Type::Key, "w press"},
+      {14300, InputEvent::Type::Key, "w release"},   {14400, InputEvent::Type::Slider, "speed 2.0"}, {14500, InputEvent::Type::Key, "q press"},
+      {15800, InputEvent::Type::Key, "q release"},   {15900, InputEvent::Type::Slider, "speed 1.0"},
   };
   // The baseline lives in manual mode with the same speed changes but no
   // keys: it marches in place. Ignored key events would make the session
@@ -1511,6 +1518,236 @@ bool scenarioFingerprintMissingAsset(const std::string& /*modelPath*/, uint64_t 
   return rejectedMissingAsset;
 }
 
+struct TerrainSwitchFixture {
+  World world;
+  Control control;
+  Clock clock;
+  Journal journal;
+  TerrainSwitch terrainSwitch;
+
+  explicit TerrainSwitchFixture(const std::string& modelPath) : world(modelPath), control(world), clock(world.timestep()), terrainSwitch(world, control, clock, journal) {
+    control.startWalking();
+  }
+};
+
+void advanceTerrainSession(TerrainSwitchFixture& session, int stepCount) {
+  for (int step = 0; step < stepCount; ++step) {
+    session.control.update();
+    session.world.step();
+  }
+}
+
+bool appliedForcesAreZero(const World& world) {
+  for (int bodyId = 0; bodyId < world.model().nbody; ++bodyId) {
+    for (int component = 0; component < kSpatialForceDimensions; ++component) {
+      if (world.data().xfrc_applied[kSpatialForceDimensions * bodyId + component] != 0.0)
+        return false;
+    }
+  }
+  return true;
+}
+
+void applyTrunkPerturbation(World& world) {
+  const int trunkBodyId = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  if (trunkBodyId < 0)
+    throw std::runtime_error("terrain-switch test requires a trunk");
+
+  mjvPerturb perturbation{};
+  mjv_defaultPerturb(&perturbation);
+  perturbation.select = trunkBodyId;
+  perturbation.active = mjPERT_TRANSLATE;
+  perturbation.localmass = world.model().body_mass[trunkBodyId];
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    perturbation.refselpos[axis] = world.data().xpos[kSpatialDimensions * trunkBodyId + axis];
+  world.applyPertubationForce(perturbation);
+}
+
+// Given a dirty walking epoch followed by repeated terrain selections, then
+// every selected scene starts cleanly and behaves exactly like a fresh scene.
+bool scenarioTerrainSwitch(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  TerrainSwitchFixture actual("models/hexapod.xml");
+  actual.control.gaitParameters().frequency = 2.4;
+  actual.control.gaitParameters().stride = 0.14;
+  advanceTerrainSession(actual, 200);
+  actual.control.useManualDriveMode();
+
+  constexpr std::array<const char*, 4> terrainSequence{
+      "models/ramp.xml",
+      "models/staircase.xml",
+      "models/hexapod.xml",
+      "models/ramp.xml",
+  };
+
+  for (const char* terrainPath : terrainSequence) {
+    applyTrunkPerturbation(actual.world);
+    if (appliedForcesAreZero(actual.world)) {
+      std::printf("terrain-switch: FAIL - could not create a dirty pre-switch epoch for %s\n", terrainPath);
+      return false;
+    }
+
+    actual.terrainSwitch.select(terrainPath);
+    TerrainSwitchFixture expected(terrainPath);
+    expected.control.useManualDriveMode();
+
+    const bool cleanInitialState = actual.world.stepIndex() == 0 && actual.world.terrain().modelPath() == terrainPath && near(actual.world.traveledDistance(), 0.0) &&
+                                   appliedForcesAreZero(actual.world) &&
+                                   verification::hashState(actual.world.model(), actual.world.data()) == verification::hashState(expected.world.model(), expected.world.data());
+    if (!cleanInitialState) {
+      std::printf("terrain-switch: FAIL - %s did not start with fresh model, epoch, distance, forces, and dynamics\n", terrainPath);
+      return false;
+    }
+
+    constexpr int epochSteps = 100;
+    for (int step = 0; step < epochSteps; ++step) {
+      advanceTerrainSession(actual, 1);
+      advanceTerrainSession(expected, 1);
+      if (verification::hashState(actual.world.model(), actual.world.data()) != verification::hashState(expected.world.model(), expected.world.data())) {
+        std::printf("terrain-switch: FAIL - %s diverged from its fresh-scene trajectory at epoch step %d\n", terrainPath, step + 1);
+        return false;
+      }
+    }
+
+    actual.control.gaitParameters().frequency = 2.7;
+    actual.control.gaitParameters().stride = 0.15;
+  }
+
+  std::printf(
+      "terrain-switch: given dirty epochs and flat -> ramp -> stairs -> flat -> ramp selections, then every 100-step epoch is clean and bit-identical to a fresh scene: PASS\n");
+  return true;
+}
+
+// Given the already-active terrain selected after physics has advanced, then
+// the selection is a no-op and preserves the current epoch exactly.
+bool scenarioTerrainSwitchNoOp(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  TerrainSwitchFixture session("models/hexapod.xml");
+  advanceTerrainSession(session, 25);
+
+  const uint64_t previousStepIndex = session.world.stepIndex();
+  const uint64_t previousStateHash = verification::hashState(session.world.model(), session.world.data());
+  session.terrainSwitch.select("models/hexapod.xml");
+
+  const bool passed = session.world.stepIndex() == previousStepIndex && session.world.terrain().modelPath() == "models/hexapod.xml" &&
+                      verification::hashState(session.world.model(), session.world.data()) == previousStateHash;
+  std::printf("terrain-switch-no-op: given the active terrain selected at step %llu, then model, state, and epoch remain unchanged: %s\n",
+              static_cast<unsigned long long>(previousStepIndex), passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+void renameRootLegInModel(const std::filesystem::path& modelPath) {
+  std::ifstream input(modelPath);
+  if (!input)
+    throw std::runtime_error("terrain-switch rollback fixture cannot read included XML");
+
+  const std::string modelContents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  input.close();
+
+  const std::string rootLegDeclaration = "<body name=\"leg0\"";
+  const size_t rootLegPosition = modelContents.find(rootLegDeclaration);
+  if (rootLegPosition == std::string::npos)
+    throw std::runtime_error("terrain-switch rollback fixture cannot find root leg");
+
+  std::string invalidModelContents = modelContents;
+  invalidModelContents.replace(rootLegPosition, rootLegDeclaration.size(), "<body name=\"missing_leg0\"");
+  std::ofstream output(modelPath, std::ios::trunc);
+  if (!output)
+    throw std::runtime_error("terrain-switch rollback fixture cannot rewrite included XML");
+  output << invalidModelContents;
+}
+
+// Given a loadable scene missing a required leg, then selection is rejected
+// before changing the active model, dynamics, or epoch.
+bool scenarioTerrainSwitchRollback(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture invalidModel("terrain-switch-rollback");
+  renameRootLegInModel(invalidModel.includedXml());
+
+  TerrainSwitchFixture session("models/hexapod.xml");
+  advanceTerrainSession(session, 25);
+  const uint64_t previousStepIndex = session.world.stepIndex();
+  const uint64_t previousStateHash = verification::hashState(session.world.model(), session.world.data());
+
+  bool rejectedInvalidModel = false;
+  try {
+    session.terrainSwitch.select(invalidModel.modelPath());
+  } catch (const std::runtime_error&) {
+    rejectedInvalidModel = true;
+  }
+
+  const bool activeEpochPreserved = session.world.stepIndex() == previousStepIndex && session.world.terrain().modelPath() == "models/hexapod.xml" &&
+                                    verification::hashState(session.world.model(), session.world.data()) == previousStateHash;
+  const bool passed = rejectedInvalidModel && activeEpochPreserved;
+  std::printf("terrain-switch-rollback: given a loadable model missing leg0, then selection is rejected and the active epoch is preserved: %s\n", passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given a ramp selection with journaling enabled, then the event log contains
+// the explicit terrain type, selected model, and independently known identity.
+bool scenarioTerrainSwitchJournal(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture files("terrain-switch-journal");
+  TerrainSwitchFixture session("models/hexapod.xml");
+  const std::filesystem::path journalPath = files.journalPath("terrain-events");
+  session.journal.open(journalPath.string(), session.world.terrain().modelPath(), session.world.terrain().dependencies(), session.world.timestep(), 0);
+  session.terrainSwitch.select("models/ramp.xml");
+  session.journal.close();
+
+  // Independently calculated FNV-1a identity of the current ramp scene's
+  // sorted MJCF and mesh dependencies.
+  const std::string expectedEvent = "0 terrain-selection models/ramp.xml cc0099e2caf4792e";
+  std::ifstream input(journalPath);
+  bool foundExpectedEvent = false;
+  for (std::string line; std::getline(input, line);)
+    foundExpectedEvent = foundExpectedEvent || line == expectedEvent;
+
+  std::printf("terrain-switch-journal: given a ramp selection, then the journal contains '%s': %s\n", expectedEvent.c_str(), foundExpectedEvent ? "PASS" : "FAIL");
+  return foundExpectedEvent;
+}
+
+// Given every event kind appended to a journal, then the event log uses full
+// readable type names rather than numeric or single-character encodings.
+bool scenarioJournalEventTypes(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  FingerprintFixture files("journal-event-types");
+  const std::string modelPath = files.modelPath();
+  Terrain terrain(modelPath);
+  const std::filesystem::path journalPath = files.journalPath("event-types");
+
+  Journal journal;
+  journal.open(journalPath.string(), modelPath, terrain.dependencies(), 0.002, 0);
+  const std::array<InputEvent, 10> events{{
+      {0, InputEvent::Type::Key, "payload"},
+      {1, InputEvent::Type::Reset, "payload"},
+      {2, InputEvent::Type::Perturb, "payload"},
+      {3, InputEvent::Type::Slider, "payload"},
+      {4, InputEvent::Type::Toggle, "payload"},
+      {5, InputEvent::Type::Gait, "payload"},
+      {6, InputEvent::Type::Pose, "payload"},
+      {7, InputEvent::Type::DriveMode, "payload"},
+      {8, InputEvent::Type::Dance, "payload"},
+      {9, InputEvent::Type::TerrainSelection, "payload"},
+  }};
+  for (const InputEvent& event : events)
+    journal.append(event);
+  journal.close();
+
+  constexpr std::array<const char*, 10> expectedLines{
+      "0 key payload",  "1 reset payload", "2 perturb payload",    "3 slider payload", "4 toggle payload",
+      "5 gait payload", "6 pose payload",  "7 drive-mode payload", "8 dance payload",  "9 terrain-selection payload",
+  };
+
+  std::ifstream input(journalPath);
+  for (int headerLine = 0; headerLine < 4; ++headerLine) {
+    std::string ignoredLine;
+    std::getline(input, ignoredLine);
+  }
+
+  bool passed = true;
+  for (const char* expectedLine : expectedLines) {
+    std::string actualLine;
+    passed = passed && static_cast<bool>(std::getline(input, actualLine)) && actualLine == expectedLine;
+  }
+
+  std::printf("journal-event-types: given all ten event kinds, then every journal entry uses its explicit readable type name: %s\n", passed ? "PASS" : "FAIL");
+  return passed;
+}
+
 // Self-registration: the gates exist in the suite because this initializer
 // runs at startup, before main.
 const bool registered = [] {
@@ -1537,6 +1774,11 @@ const bool registered = [] {
   verification::registerScenario("fingerprint-order", &scenarioFingerprintOrder);
   verification::registerScenario("fingerprint-relocation", &scenarioFingerprintRelocation);
   verification::registerScenario("fingerprint-missing-asset", &scenarioFingerprintMissingAsset);
+  verification::registerScenario("terrain-switch", &scenarioTerrainSwitch);
+  verification::registerScenario("terrain-switch-no-op", &scenarioTerrainSwitchNoOp);
+  verification::registerScenario("terrain-switch-rollback", &scenarioTerrainSwitchRollback);
+  verification::registerScenario("terrain-switch-journal", &scenarioTerrainSwitchJournal);
+  verification::registerScenario("journal-event-types", &scenarioJournalEventTypes);
   return true;
 }();
 

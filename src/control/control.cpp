@@ -62,38 +62,7 @@ constexpr double kGaitOffset[3][6] = {{0.0, 0.5, 0.0, 0.5, 0.0, 0.5}, {0.0, 1.0 
 constexpr double kGaitDuty[3] = {0.5, 2.0 / 3, 5.0 / 6};
 } // namespace
 
-Control::Control(World& world) : world_(world) {
-  for (int legId = 0; legId < kLegCount; ++legId) {
-    const int legBodyId = findLegBodyIdBy(world_.model(), legId);
-    const int femurBodyId = findFemurBodyIdBy(world_.model(), legId);
-    const int tibiaBodyId = findTibiaBodyIdBy(world_.model(), legId);
-    const int footGeometryId = findFootGeometryIdBy(world_.model(), legId);
-
-    bool isMissingBodyComponent = legBodyId < 0 || femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0;
-    if (isMissingBodyComponent)
-      throw std::runtime_error("model is missing some leg bodies or feet component");
-
-    const int coxaActuator = findCoxaActuatorIdBy(world_.model(), legId);
-    if (coxaActuator < 0)
-      throw std::runtime_error("model is missing a coxa actuator");
-    coxaLimit_[legId] = world_.model().actuator_ctrlrange[2 * coxaActuator + 1];
-    sideSign_[legId] = world_.model().body_pos[kSpatialDimensions * legBodyId + 1] > 0.0 ? 1.0 : -1.0;
-
-    // mount direction at spawn;
-    const mjtNum mountForward[kSpatialDimensions] = {1, 0, 0};
-    mjtNum mountForwardWorld[kSpatialDimensions] = {0, 0, 0};
-    mju_rotVecQuat(mountForwardWorld, mountForward, &world_.data().xquat[4 * legBodyId]);
-    sweepSign_[legId] = mountForwardWorld[1] > 0.0 ? -1.0 : 1.0;
-    lateralPush_[legId] = sweepSign_[legId] * mountForwardWorld[0];
-
-    // stance reach: horizontal coxa-axis-to-foot distance in the stand pose.
-    const double coxaLength = world_.model().body_pos[kSpatialDimensions * femurBodyId];
-    const double femurLength = world_.model().body_pos[kSpatialDimensions * tibiaBodyId];
-    const double tibiaLength = world_.model().geom_pos[kSpatialDimensions * footGeometryId];
-
-    footReach_[legId] = coxaLength + femurLength * std::cos(kStandFemur) + tibiaLength * std::cos(kStandFemur + kStandTibia);
-  }
-}
+Control::Control(World& world) : world_(world) { rebindModel(); }
 
 void Control::holdStandPose() {
   isWalking_ = false;
@@ -199,6 +168,12 @@ void Control::resetGaitParameters() {
   parameters_ = GaitParameters{};
 }
 
+void Control::resetForNewModel() {
+  rebindModel();
+  resetGaitParameters();
+  startWalking();
+}
+
 void Control::update() {
   if (poseTransition_) {
     advancePoseTransition();
@@ -243,6 +218,39 @@ void Control::update() {
 
   if (pendingSit_ && justFinishedFullGaitCycle) {
     beginPoseTransition(Pose::Sit);
+  }
+}
+
+void Control::rebindModel() {
+  for (int legId = 0; legId < kLegCount; ++legId) {
+    const int legBodyId = findLegBodyIdBy(world_.model(), legId);
+    const int femurBodyId = findFemurBodyIdBy(world_.model(), legId);
+    const int tibiaBodyId = findTibiaBodyIdBy(world_.model(), legId);
+    const int footGeometryId = findFootGeometryIdBy(world_.model(), legId);
+
+    bool isMissingBodyComponent = legBodyId < 0 || femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0;
+    if (isMissingBodyComponent)
+      throw std::runtime_error("model is missing some leg bodies or feet component");
+
+    const int coxaActuator = findCoxaActuatorIdBy(world_.model(), legId);
+    if (coxaActuator < 0)
+      throw std::runtime_error("model is missing a coxa actuator");
+    coxaLimit_[legId] = world_.model().actuator_ctrlrange[2 * coxaActuator + 1];
+    sideSign_[legId] = world_.model().body_pos[kSpatialDimensions * legBodyId + 1] > 0.0 ? 1.0 : -1.0;
+
+    // mount direction at spawn;
+    const mjtNum mountForward[kSpatialDimensions] = {1, 0, 0};
+    mjtNum mountForwardWorld[kSpatialDimensions] = {0, 0, 0};
+    mju_rotVecQuat(mountForwardWorld, mountForward, &world_.data().xquat[4 * legBodyId]);
+    sweepSign_[legId] = mountForwardWorld[1] > 0.0 ? -1.0 : 1.0;
+    lateralPush_[legId] = sweepSign_[legId] * mountForwardWorld[0];
+
+    // stance reach: horizontal coxa-axis-to-foot distance in the stand pose.
+    const double coxaLength = world_.model().body_pos[kSpatialDimensions * femurBodyId];
+    const double femurLength = world_.model().body_pos[kSpatialDimensions * tibiaBodyId];
+    const double tibiaLength = world_.model().geom_pos[kSpatialDimensions * footGeometryId];
+
+    footReach_[legId] = coxaLength + femurLength * std::cos(kStandFemur) + tibiaLength * std::cos(kStandFemur + kStandTibia);
   }
 }
 
