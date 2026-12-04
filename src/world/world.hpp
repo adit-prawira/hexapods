@@ -21,11 +21,14 @@ public:
   void applyPertubationForce(const mjvPerturb& perturb);
   void step();
   void reset();
+  void loadTerrain(const std::string& modelPath);
 
   const mjModel& model() const { return *model_; }
   const Terrain& terrain() const { return terrain_; }
   const mjData& data() const { return *data_; }
+
   mjData& renderData() { return *data_; }
+
   double timestep() const { return model_->opt.timestep; }
   uint64_t stepIndex() const { return stepIndex_; }
 

@@ -43,6 +43,35 @@ void World::reset() {
     startTrunkXPosition_ = data_->xpos[kSpatialDimensions * trunkBodyId_];
 }
 
+void World::loadTerrain(const std::string& modelPath) {
+  Terrain replacementTerrain(modelPath);
+
+  mjData* replacementTerrainData = mj_makeData(replacementTerrain.model());
+  if (!replacementTerrainData)
+    throw std::runtime_error("mj_makeData failed for '" + modelPath + "'");
+
+  mj_forward(replacementTerrain.model(), replacementTerrainData);
+  const int replacementTrunkBodyId = mj_name2id(replacementTerrain.model(), mjOBJ_BODY, "trunk");
+
+  const double replacementStartTrunkXPosition = replacementTrunkBodyId >= 0 ? replacementTerrainData->xpos[kSpatialDimensions * replacementTrunkBodyId] : 0.0;
+
+  const bool actuationWasEnabled = isActuationEnabled();
+
+  terrain_.swap(replacementTerrain);
+  mj_deleteData(data_);
+
+  model_ = terrain_.model();
+  data_ = replacementTerrainData;
+  trunkBodyId_ = replacementTrunkBodyId;
+  startTrunkXPosition_ = replacementStartTrunkXPosition;
+  stepIndex_ = 0;
+
+  if (actuationWasEnabled)
+    enableActuation();
+  else
+    disabledActuation();
+}
+
 void World::enableActuation() { model_->opt.disableflags &= ~mjDSBL_ACTUATION; }
 
 void World::disabledActuation() { model_->opt.disableflags |= mjDSBL_ACTUATION; }

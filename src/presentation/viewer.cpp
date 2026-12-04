@@ -6,6 +6,7 @@
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl2.h"
 #include "mujoco/mujoco.h"
+#include "session/terrain_switch.hpp"
 #include "world/world.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -34,10 +35,14 @@ const char* gaitToken(GaitParameters::Gait gait) {
 constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held
 constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY_R, GLFW_KEY_G, GLFW_KEY_O, GLFW_KEY_M, GLFW_KEY_W,
                                                         GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E, GLFW_KEY_T};
-
+constexpr std::initializer_list<int> kManeuverKeys = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E};
+constexpr int kTotalTerrainOptions = 3;
+constexpr std::array<const char*, kTotalTerrainOptions> kTerrainNames = {"Flat Ground", "Ramp", "Stairs"};
+constexpr std::array<const char*, kTotalTerrainOptions> kTerrainPaths = {"models/hexapod.xml", "models/ramp.xml", "models/staircase.xml"};
 } // namespace
 
-Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control) : world_(world), clock_(clock), journal_(journal), control_(control) {
+Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control, TerrainSwitch& terrainSwitch)
+    : world_(world), clock_(clock), journal_(journal), control_(control), terrainSwitch_(terrainSwitch) {
   glfwSetErrorCallback(onGlfwError);
   if (!glfwInit())
     throw std::runtime_error("glfwInit failed");
@@ -178,7 +183,7 @@ void Viewer::toggleDriveMode() {
     control_.useAutomaticDriveMode();
   journal_.append({world_.stepIndex(), InputEvent::Type::DriveMode, control_.driveMode().toString()});
 
-  keyboard_.reset({GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E});
+  keyboard_.reset(kManeuverKeys);
 }
 
 void Viewer::toggleActuator() {
@@ -196,9 +201,9 @@ void Viewer::handleTeleopKeys() {
     if (!control_.isManual())
       return;
     if (keyboard_.justPressed(glfwKey))
-      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + "press"});
+      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + " press"});
     if (keyboard_.justReleased(glfwKey))
-      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + "release"});
+      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + " release"});
   };
 
   keyEdge(GLFW_KEY_W, "w");
@@ -394,6 +399,7 @@ void Viewer::drawHud() {
   ImGui::Begin("hexapods", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 
   drawStatistics();
+  drawTerrainPicker();
   drawActuatorToggle();
   drawParametersSliders();
   drawGaitSelector();
@@ -413,6 +419,37 @@ void Viewer::drawStatistics() {
   ImGui::Text("trunk pitch: %+.1f deg", world_.trunkPitch() * kRadiansToDegree);
   ImGui::Text("trunk height: %.3f", world_.trunkHeight());
   ImGui::Text("distance: %.2f m", world_.traveledDistance());
+}
+
+void Viewer::drawTerrainPicker() {
+  int currentSelectedTerrainId = -1;
+  for (int terrainId = 0; terrainId < kTotalTerrainOptions; ++terrainId) {
+    const bool selectedTerrainMatches = world_.terrain().modelPath() == kTerrainPaths[terrainId];
+    if (!selectedTerrainMatches)
+      continue;
+    currentSelectedTerrainId = terrainId;
+  }
+
+  const char* currentLabel = currentSelectedTerrainId >= 0 ? kTerrainNames[currentSelectedTerrainId] : "Custom";
+
+  if (!ImGui::BeginCombo("Terrain", currentLabel))
+    return;
+
+  for (int terrainId = 0; terrainId < kTotalTerrainOptions; ++terrainId) {
+    const bool isSelected = currentSelectedTerrainId == terrainId;
+    if (!ImGui::Selectable(kTerrainNames[terrainId], isSelected) || isSelected)
+      continue;
+
+    try {
+      terrainSwitch_.select(kTerrainPaths[terrainId]);
+      refreshModelResources();
+      keyboard_.reset(kManeuverKeys);
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "terrain switch failed: %s\n", error.what());
+    }
+  }
+
+  ImGui::EndCombo();
 }
 
 void Viewer::drawActuatorToggle() {
@@ -498,4 +535,15 @@ void Viewer::drawDriveModeButton() {
   const std::string label = control_.isManual() ? "Mode: Manual (M)" : "Mode: Automatic (M)";
   if (ImGui::Button(label.c_str()))
     toggleDriveMode();
+}
+
+void Viewer::refreshModelResources() {
+  mjr_freeContext(&context_);
+  mjv_freeScene(&scene_);
+
+  mjv_defaultPerturb(&perturb_);
+  mjv_defaultScene(&scene_);
+  mjv_makeScene(&world_.model(), &scene_, 2000);
+  mjr_defaultContext(&context_);
+  mjr_makeContext(&world_.model(), &context_, 150);
 }

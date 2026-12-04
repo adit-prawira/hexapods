@@ -7,6 +7,7 @@
 #include "events/journal.hpp"
 #include "presentation/viewer.hpp"
 #include "session/clock.hpp"
+#include "session/terrain_switch.hpp"
 #include "verification/scenario.hpp"
 #include "world/terrain.hpp"
 #include "world/world.hpp"
@@ -62,12 +63,14 @@ int main(int argc, char** argv) {
     Control control(world);
     control.startWalking();
 
+    TerrainSwitch terrainSwitch(world, control, clock, journal);
+
     journal.open(journalPath, modelPath, world.terrain().dependencies(), world.timestep(), seed);
 
     world.disabledActuation();
     journal.append({0, InputEvent::Type::Toggle, "Actuator OFF"});
 
-    Viewer viewer(world, clock, journal, control);
+    Viewer viewer(world, clock, journal, control, terrainSwitch);
     const uint64_t totalSteps = viewer.run();
     journal.close();
     std::printf("session: %llu steps, journal: %s\n", static_cast<unsigned long long>(totalSteps), journalPath.c_str());

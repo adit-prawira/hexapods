@@ -6,6 +6,7 @@
 #include "presentation/mouse.hpp"
 
 #include "session/clock.hpp"
+#include "session/terrain_switch.hpp"
 #include "world/world.hpp"
 #include <GLFW/glfw3.h>
 #include <cstdint>
@@ -15,7 +16,7 @@ struct WindowState;
 
 class Viewer {
 public:
-  Viewer(World& world, Clock& clock, Journal& journal, Control& control);
+  Viewer(World& world, Clock& clock, Journal& journal, Control& control, TerrainSwitch& terrainSwitch);
   ~Viewer();
 
   Viewer(const Viewer&) = delete;
@@ -58,9 +59,13 @@ private:
   void drawGaitSelector();
   void drawPoseButtons();
   void drawDriveModeButton();
+  void drawTerrainPicker();
+
+  void refreshModelResources();
 
   World& world_;
   Clock& clock_;
+  TerrainSwitch& terrainSwitch_;
   Journal& journal_;
   Control& control_;
   Camera camera_;
