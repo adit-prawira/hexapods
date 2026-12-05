@@ -471,6 +471,7 @@ void Viewer::drawParametersSliders() {
   slider("Frequency", "frequency", parameters.frequency, 0.5f, 3.0f, "%.2f Hz");
   slider("Stride", "stride", parameters.stride, 0.0f, 0.17f, "%.3f m");
   slider("Stance Height", "stanceHeight", parameters.stanceHeight, 0.10f, 0.17f, "%.3f m");
+  slider("Leveling Strength", "levelingStrength", parameters.levelingStrength, 0.0f, 2.0f, "%.2fx");
 
   const bool isManual = control_.isManual();
 

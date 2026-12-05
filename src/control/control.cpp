@@ -1,9 +1,11 @@
 #include "control/control.hpp"
+#include "world/world.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mujoco.h>
@@ -60,6 +62,10 @@ constexpr double kNominalStandHeight = 0.16; // trunk height of the stand pose
 constexpr double kGaitOffset[3][6] = {{0.0, 0.5, 0.0, 0.5, 0.0, 0.5}, {0.0, 1.0 / 3, 2.0 / 3, 2.0 / 3, 1.0 / 3, 0.0}, {0.0, 1.0 / 6, 2.0 / 6, 3.0 / 6, 4.0 / 6, 5.0 / 6}};
 
 constexpr double kGaitDuty[3] = {0.5, 2.0 / 3, 5.0 / 6};
+
+constexpr double kMaximumLevelingStrength = 2.0;
+constexpr double kLevelingHeightGain = 0.4;
+constexpr double kMaximumLevelingHeightCorrection = 0.06;
 } // namespace
 
 Control::Control(World& world) : world_(world) { rebindModel(); }
@@ -70,13 +76,7 @@ void Control::holdStandPose() {
   isSitting_ = false;
   poseTransition_.reset();
 
-  for (int legId = 0; legId < kLegCount; ++legId) {
-    for (const JointTarget& joint : kStandPose) {
-      char actuatorName[32];
-      std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_%s", legId, joint.joint);
-      world_.setActuatorTarget(actuatorName, joint.target);
-    }
-  }
+  updateStaticStandTargets();
 }
 
 void Control::startWalking() {
@@ -180,6 +180,9 @@ void Control::update() {
     return;
   }
 
+  if (!isWalking_ && !isSitting_)
+    updateStaticStandTargets();
+
   if (!isWalking_)
     return;
 
@@ -189,13 +192,12 @@ void Control::update() {
   // Gait phase is Control's own clock accumulated one step at time
   // thus live frequency change bends the trajectory from where it is instead of teleporting it by (new frequency x elapsed time)
   const double cycles = gaitPhase_;
-  const double heightScale = parameters_.stanceHeight / kNominalStandHeight;
   const int gaitIndex = static_cast<int>(activeGait_);
   const double dutyFactor = kGaitDuty[gaitIndex];
 
   for (int legId = 0; legId < kLegCount; ++legId) {
     const double legPhase = std::fmod(cycles + kGaitOffset[gaitIndex][legId], 1.0);
-
+    const double heightScale = calculateLeveledHeightScale(legId, parameters_.stanceHeight);
     const double coxaTargetAngle = calculateCoxaTargetAngle(legId, legPhase, dutyFactor);
     const double femurTargetAngle = calculateFemurTargetAngle(heightScale);
     const double tibiaTargetAngle = calculateTibiaTargetAngle(legPhase, heightScale, dutyFactor);
@@ -236,6 +238,7 @@ void Control::rebindModel() {
     if (coxaActuator < 0)
       throw std::runtime_error("model is missing a coxa actuator");
     coxaLimit_[legId] = world_.model().actuator_ctrlrange[2 * coxaActuator + 1];
+    foreAftLegPosition_[legId] = world_.model().body_pos[kSpatialDimensions * legBodyId];
     sideSign_[legId] = world_.model().body_pos[kSpatialDimensions * legBodyId + 1] > 0.0 ? 1.0 : -1.0;
 
     // mount direction at spawn;
@@ -251,6 +254,41 @@ void Control::rebindModel() {
     const double tibiaLength = world_.model().geom_pos[kSpatialDimensions * footGeometryId];
 
     footReach_[legId] = coxaLength + femurLength * std::cos(kStandFemur) + tibiaLength * std::cos(kStandFemur + kStandTibia);
+
+    for (int jointIndex = 0; jointIndex < kLegJointCount; ++jointIndex) {
+      char actuatorName[32];
+      std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_%s", legId, kStandPose[jointIndex].joint);
+
+      const int actuatorId = mj_name2id(&world_.model(), mjOBJ_ACTUATOR, actuatorName);
+      if (actuatorId < 0)
+        throw std::runtime_error(std::string("model is missing actuator '") + actuatorName + "'");
+
+      const int jointId = world_.model().actuator_trnid[2 * actuatorId];
+      double minimum = -std::numeric_limits<double>::infinity();
+      double maximum = std::numeric_limits<double>::infinity();
+
+      if (world_.model().actuator_ctrllimited[actuatorId]) {
+        minimum = world_.model().actuator_ctrlrange[2 * actuatorId];
+        maximum = world_.model().actuator_ctrlrange[2 * actuatorId + 1];
+      }
+
+      if (world_.model().jnt_limited[jointId]) {
+        minimum = std::max(minimum, static_cast<double>(world_.model().jnt_range[2 * jointId]));
+        maximum = std::min(maximum, static_cast<double>(world_.model().jnt_range[2 * jointId + 1]));
+      }
+
+      minimumTargetAngles_[legId][jointIndex] = minimum;
+      maximumTargetAngles_[legId][jointIndex] = maximum;
+    }
+  }
+}
+
+void Control::updateStaticStandTargets() {
+  for (int legId = 0; legId < kLegCount; ++legId) {
+    const double heightScale = calculateLeveledHeightScale(legId, kNominalStandHeight);
+    const double femurTargetAngle = calculateFemurTargetAngle(heightScale);
+    const double tibiaTargetAngle = kStandTibia * heightScale;
+    setLegTargetAngles(legId, kStandCoxa, femurTargetAngle, tibiaTargetAngle);
   }
 }
 
@@ -357,6 +395,14 @@ double Control::calculateSmoothstepBlendFraction(const double& timeFraction) con
 
 double Control::calculatePhaseAdvancePerStep() const { return world_.timestep() * parameters_.frequency * parameters_.speed; }
 
+double Control::calculateLeveledHeightScale(int legId, double stanceHeight) const {
+  const double strength = std::clamp(parameters_.levelingStrength, 0.0, kMaximumLevelingStrength);
+
+  const double requestedCorrection = kLevelingHeightGain * strength * world_.trunkPitch() * foreAftLegPosition_[legId];
+  const double heighCorrection = std::clamp(requestedCorrection, -kMaximumLevelingHeightCorrection, kMaximumLevelingHeightCorrection);
+  return (stanceHeight + heighCorrection) / kNominalStandHeight;
+}
+
 double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const {
   const double turnStride = footReach_[legId] * parameters_.turnRate / (parameters_.frequency * parameters_.speed);
   const double commandedStride = calculateCommandedStride(legId);
@@ -398,24 +444,26 @@ double Control::calculateTibiaTargetAngle(const double& legPhase, const double& 
 }
 
 void Control::setLegTargetAngles(int legId, double coxa, double femur, double tibia) {
-  char actuatorName[32];
-  std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_coxa", legId);
-  world_.setActuatorTarget(actuatorName, coxa);
+  const std::array<double, kLegJointCount> requestedTargets{coxa, femur, tibia};
+  for (int jointIndex = 0; jointIndex < kLegJointCount; ++jointIndex) {
+    char actuatorName[32];
+    std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_%s", legId, kStandPose[jointIndex].joint);
 
-  std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_femur", legId);
-  world_.setActuatorTarget(actuatorName, femur);
+    const double target = std::clamp(requestedTargets[jointIndex], minimumTargetAngles_[legId][jointIndex], maximumTargetAngles_[legId][jointIndex]);
 
-  std::snprintf(actuatorName, sizeof(actuatorName), "leg%d_tibia", legId);
-  world_.setActuatorTarget(actuatorName, tibia);
+    world_.setActuatorTarget(actuatorName, target);
+  }
 }
 
 void Control::applyDanceKeyframe() {
+  const double levelingStrength = parameters_.levelingStrength;
   const double phase = dance_->phase;
   const DanceKeyframe& finalKeyDanceFrame = kDanceKeyframes[std::size(kDanceKeyframes) - 1];
 
   const bool hasReachedFinalPhase = phase >= finalKeyDanceFrame.phase;
   if (hasReachedFinalPhase) {
     parameters_ = finalKeyDanceFrame.parameters;
+    parameters_.levelingStrength = levelingStrength;
     return;
   }
 
@@ -430,6 +478,7 @@ void Control::applyDanceKeyframe() {
   const auto interpolate = [&](double startValue, double endValue) { return startValue + (endValue - startValue) * blendFraction; };
 
   parameters_ = start.parameters;
+  parameters_.levelingStrength = levelingStrength;
   parameters_.frequency = interpolate(start.parameters.frequency, end.parameters.frequency);
   parameters_.stride = interpolate(start.parameters.stride, end.parameters.stride);
   parameters_.stanceHeight = interpolate(start.parameters.stanceHeight, end.parameters.stanceHeight);

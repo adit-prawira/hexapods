@@ -98,6 +98,29 @@ void applyDanceEvent(Control& control, const InputEvent& event) {
     control.stopDance();
 }
 
+void applySliderEvent(Control& control, const InputEvent& event) {
+  if (event.type != InputEvent::Type::Slider)
+    return;
+
+  control.stopDance();
+  GaitParameters& parameters = control.gaitParameters();
+  const auto separator = event.payload.find(' ');
+  const std::string key = event.payload.substr(0, separator);
+  const double value = std::stod(event.payload.substr(separator + 1));
+  if (key == "frequency")
+    parameters.frequency = value;
+  else if (key == "stride")
+    parameters.stride = value;
+  else if (key == "stanceHeight")
+    parameters.stanceHeight = value;
+  else if (key == "turnRate")
+    parameters.turnRate = value;
+  else if (key == "speed")
+    parameters.speed = value;
+  else if (key == "levelingStrength")
+    parameters.levelingStrength = value;
+}
+
 std::string perturbationPayload(const char* action, int bodyId, const mjtNum localPosition[kSpatialDimensions], mjtNum localMass,
                                 const mjtNum referencePosition[kSpatialDimensions]) {
   std::ostringstream payload;
@@ -449,6 +472,7 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
       {3300, InputEvent::Type::Gait, "wave"},
       {3400, InputEvent::Type::Dance, "start"},
       {3500, InputEvent::Type::Slider, "stanceHeight 0.13"},
+      {3500, InputEvent::Type::Slider, "levelingStrength 0.0"},
   };
   constexpr int stepCount = 3600;
 
@@ -501,20 +525,7 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
         applyTeleopEvent(control, heldKeys, event);
         continue;
       }
-      control.stopDance();
-      const auto separator = event.payload.find(' ');
-      const std::string key = event.payload.substr(0, separator);
-      const double value = std::stod(event.payload.substr(separator + 1));
-      if (key == "frequency")
-        parameters.frequency = value;
-      else if (key == "stride")
-        parameters.stride = value;
-      else if (key == "stanceHeight")
-        parameters.stanceHeight = value;
-      else if (key == "turnRate")
-        parameters.turnRate = value;
-      else if (key == "speed")
-        parameters.speed = value;
+      applySliderEvent(control, event);
     }
   };
 
@@ -537,6 +548,12 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
   const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
   if (sessionHash == baselineHash) {
     std::printf("slider-determinism: FAIL - input session left the trajectory unchanged (events ignored?)\n");
+    return false;
+  }
+
+  const bool levelingStrengthApplied = firstControl.gaitParameters().levelingStrength == 0.0 && secondControl.gaitParameters().levelingStrength == 0.0;
+  if (!levelingStrengthApplied) {
+    std::printf("slider-determinism: FAIL - levelingStrength slider event was not applied\n");
     return false;
   }
 
@@ -1099,6 +1116,7 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
     parameters.speed = 1.1;
     parameters.turnRate = 0.0;
     parameters.gait = GaitParameters::Gait::Tripod;
+    parameters.levelingStrength = 0.0;
   };
   setPreDanceParameters(control);
   setPreDanceParameters(replayControl);
@@ -1140,6 +1158,7 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
   double lowestBobHeight = 2.0;
   double highestBobHeight = 0.0;
   int danceSteps = 0;
+  bool levelingStrengthPreservedDuringDance = true;
 
   for (int step = 0; step < danceBudgetSteps; ++step) {
     const uint64_t stepIndex = world.stepIndex();
@@ -1165,6 +1184,8 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
     control.update();
     replayControl.update();
     baselineControl.update();
+    if (control.isDancing())
+      levelingStrengthPreservedDuringDance = levelingStrengthPreservedDuringDance && control.gaitParameters().levelingStrength == 0.0;
     world.step();
     replayWorld.step();
     baselineWorld.step();
@@ -1191,7 +1212,7 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
   const auto hasRestoredPreDanceParameters = [&]() {
     const GaitParameters& parameters = control.gaitParameters();
     return parameters.frequency == 1.2 && parameters.stride == 0.08 && parameters.stanceHeight == 0.15 && parameters.speed == 1.1 && parameters.turnRate == 0.0 &&
-           parameters.gait == GaitParameters::Gait::Tripod;
+           parameters.gait == GaitParameters::Gait::Tripod && parameters.levelingStrength == 0.0;
   };
   const bool completedNaturally = !control.isDancing() && danceSteps >= minimumDanceSteps && hasRestoredPreDanceParameters();
 
@@ -1224,16 +1245,17 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
   control.resetGaitParameters();
   const bool resetInterruptedDance = !control.isDancing();
 
-  const bool passed = completedNaturally && earlyStopRestored && manualStartRejected && sitStartRejected && poseInterruptedDance && driveModeInterruptedDance &&
-                      resetInterruptedDance && lowestTrunkHeight >= minTrunkHeight && bobRange >= minBobRange && clockwiseYaw <= -minTurnYaw && counterclockwiseYaw >= minTurnYaw &&
-                      strutDistance >= minStrutDistance && danceHash != baselineHash;
+  const bool passed = completedNaturally && earlyStopRestored && levelingStrengthPreservedDuringDance && manualStartRejected && sitStartRejected && poseInterruptedDance &&
+                      driveModeInterruptedDance && resetInterruptedDance && lowestTrunkHeight >= minTrunkHeight && bobRange >= minBobRange && clockwiseYaw <= -minTurnYaw &&
+                      counterclockwiseYaw >= minTurnYaw && strutDistance >= minStrutDistance && danceHash != baselineHash;
   std::printf("dance: given a journaled performance, then %d steps (need >= 10000), lowest trunk %.3f m (need >= 0.100), "
               "bob %.3f m (need >= 0.020), turns %+.0f/%+.0f deg (need <= -10 / >= +10), strut %.2f m (need >= 0.10), "
-              "natural/early restore %s/%s, manual/sit rejection %s/%s, pose/drive/reset interruption %s/%s/%s, "
+              "natural/early restore %s/%s, leveling preserved %s, manual/sit rejection %s/%s, pose/drive/reset interruption %s/%s/%s, "
               "bit-exact replay and different baseline hash: %s\n",
               danceSteps, lowestTrunkHeight, bobRange, clockwiseYaw * 180.0 / std::numbers::pi, counterclockwiseYaw * 180.0 / std::numbers::pi, strutDistance,
-              completedNaturally ? "yes" : "no", earlyStopRestored ? "yes" : "no", manualStartRejected ? "yes" : "no", sitStartRejected ? "yes" : "no",
-              poseInterruptedDance ? "yes" : "no", driveModeInterruptedDance ? "yes" : "no", resetInterruptedDance ? "yes" : "no", passed ? "PASS" : "FAIL");
+              completedNaturally ? "yes" : "no", earlyStopRestored ? "yes" : "no", levelingStrengthPreservedDuringDance ? "yes" : "no", manualStartRejected ? "yes" : "no",
+              sitStartRejected ? "yes" : "no", poseInterruptedDance ? "yes" : "no", driveModeInterruptedDance ? "yes" : "no", resetInterruptedDance ? "yes" : "no",
+              passed ? "PASS" : "FAIL");
   return passed;
 }
 
@@ -1363,6 +1385,105 @@ bool scenarioTerrainStand(const std::string& modelPath, uint64_t /*seed*/) {
   const bool passed = worstTrackingError < 0.05 && lowestTrunkHeight >= 0.10;
   std::printf("terrain-stand: given %s at flat spawn, then 1.0 s settled stand has tracking %.3f rad (need < 0.050), lowest trunk %.3f m (need >= 0.100): %s\n", modelPath.c_str(),
               worstTrackingError, lowestTrunkHeight, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+struct LevelRampResult {
+  double finalForwardPosition = 0.0;
+  double maximumAbsolutePitch = 0.0;
+  double lowestTrunkHeight = 2.0;
+  bool actuatorTargetsWithinLimits = true;
+};
+
+bool commandedTargetsAreWithinModelLimits(const World& world) {
+  const mjModel& model = world.model();
+  for (int actuator = 0; actuator < model.nu; ++actuator) {
+    const double target = world.data().ctrl[actuator];
+    if (model.actuator_ctrllimited[actuator]) {
+      const double minimum = model.actuator_ctrlrange[2 * actuator];
+      const double maximum = model.actuator_ctrlrange[2 * actuator + 1];
+      if (target < minimum || target > maximum)
+        return false;
+    }
+
+    const int joint = model.actuator_trnid[2 * actuator];
+    if (model.jnt_limited[joint]) {
+      const double minimum = model.jnt_range[2 * joint];
+      const double maximum = model.jnt_range[2 * joint + 1];
+      if (target < minimum || target > maximum)
+        return false;
+    }
+  }
+  return true;
+}
+
+LevelRampResult runLevelRampAttempt(const std::string& modelPath, double levelingStrength) {
+  World world(modelPath);
+  Control control(world);
+  applySliderEvent(control, {0, InputEvent::Type::Slider, "levelingStrength " + std::to_string(levelingStrength)});
+  control.holdStandPose();
+
+  constexpr int standUpSteps = 2000;
+  for (int step = 0; step < standUpSteps; ++step)
+    world.step();
+
+  control.startWalking();
+  TeleopHeldKeys heldKeys;
+  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
+  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w press"});
+
+  LevelRampResult result;
+  const auto advance = [&](int stepCount, bool measureSettledPitch) {
+    for (int step = 0; step < stepCount; ++step) {
+      control.update();
+      result.actuatorTargetsWithinLimits = result.actuatorTargetsWithinLimits && commandedTargetsAreWithinModelLimits(world);
+      world.step();
+      result.lowestTrunkHeight = std::min(result.lowestTrunkHeight, world.trunkHeight());
+      if (measureSettledPitch)
+        result.maximumAbsolutePitch = std::max(result.maximumAbsolutePitch, std::abs(world.trunkPitch()));
+    }
+  };
+
+  constexpr int approachSteps = 4000;
+  advance(approachSteps, false);
+
+  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w release"});
+  control.holdStandPose();
+
+  constexpr int settlingSteps = 2000;
+  advance(settlingSteps, false);
+
+  constexpr int measurementSteps = 500;
+  advance(measurementSteps, true);
+  result.finalForwardPosition = world.traveledDistance();
+  return result;
+}
+
+// Given the same scripted manual drive partway onto the 20-degree ramp followed
+// by a static stand, then leveling keeps the settled trunk within 10 degrees,
+// while the disabled baseline demonstrates the uncorrected ramp pitch. The
+// 0.8 m lower edge and 1.4 m lower-region boundary come from ramp.xml; the
+// 0.10 m fall threshold is the existing stand gate's geometric band.
+bool scenarioLevelRamp(const std::string& modelPath, uint64_t /*seed*/) {
+  const LevelRampResult leveled = runLevelRampAttempt(modelPath, 1.0);
+  const LevelRampResult disabled = runLevelRampAttempt(modelPath, 0.0);
+
+  constexpr double rampLowerEdge = 0.8;
+  constexpr double rampLowerRegionEnd = 1.4;
+  constexpr double maximumLeveledPitch = 10.0 * std::numbers::pi / 180.0;
+  constexpr double minimumTrunkHeight = 0.10;
+
+  const bool leveledReachedRamp = leveled.finalForwardPosition > rampLowerEdge && leveled.finalForwardPosition < rampLowerRegionEnd;
+  const bool disabledReachedRamp = disabled.finalForwardPosition > rampLowerEdge && disabled.finalForwardPosition < rampLowerRegionEnd;
+  const bool passed = leveledReachedRamp && disabledReachedRamp && leveled.maximumAbsolutePitch < maximumLeveledPitch && disabled.maximumAbsolutePitch >= maximumLeveledPitch &&
+                      leveled.lowestTrunkHeight >= minimumTrunkHeight && leveled.actuatorTargetsWithinLimits && disabled.actuatorTargetsWithinLimits;
+
+  std::printf("level-ramp: given identical scripted drives partway onto the 20-degree ramp followed by static stands, then "
+              "leveled/disabled x %.3f/%.3f m (need 0.800 < x < 1.400), settled |pitch| %.2f/%.2f deg "
+              "(need < 10.00 / >= 10.00), lowest leveled trunk %.3f m (need >= 0.100), targets within limits %s/%s: %s\n",
+              leveled.finalForwardPosition, disabled.finalForwardPosition, leveled.maximumAbsolutePitch * 180.0 / std::numbers::pi,
+              disabled.maximumAbsolutePitch * 180.0 / std::numbers::pi, leveled.lowestTrunkHeight, leveled.actuatorTargetsWithinLimits ? "yes" : "no",
+              disabled.actuatorTargetsWithinLimits ? "yes" : "no", passed ? "PASS" : "FAIL");
   return passed;
 }
 
@@ -1769,6 +1890,7 @@ const bool registered = [] {
   verification::registerScenario("terrain-ramp", &scenarioTerrainRamp);
   verification::registerScenario("terrain-staircase", &scenarioTerrainStaircase);
   verification::registerScenario("terrain-stand", &scenarioTerrainStand);
+  verification::registerScenario("level-ramp", &scenarioLevelRamp);
   verification::registerScenario("fingerprint-include", &scenarioFingerprintInclude);
   verification::registerScenario("fingerprint-asset", &scenarioFingerprintAsset);
   verification::registerScenario("fingerprint-order", &scenarioFingerprintOrder);
