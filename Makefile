@@ -21,6 +21,7 @@ test: build
 	$(BUILD_DIR)/hexapods --model models/hexapod.xml --scenario terrain-stand
 	$(BUILD_DIR)/hexapods --model models/ramp.xml --scenario terrain-stand
 	$(BUILD_DIR)/hexapods --model models/staircase.xml --scenario terrain-stand
+	$(BUILD_DIR)/hexapods --model models/ramp.xml --scenario level-ramp
 	$(BUILD_DIR)/hexapods --scenario fingerprint-include
 	$(BUILD_DIR)/hexapods --scenario fingerprint-asset
 	$(BUILD_DIR)/hexapods --scenario fingerprint-order

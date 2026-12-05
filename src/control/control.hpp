@@ -6,14 +6,15 @@
 struct GaitParameters {
   enum class Gait { Tripod, Ripple, Wave };
 
-  double frequency = 1.5;     // gait cycles per second
-  double stride = 0.10;       // foot sweep per cycle, meters
-  double stanceHeight = 0.16; // trunk height while walking, meters
-  double speed = 1.0;         // frequency multiplier; 1.0 = nominal
-  double turnRate = 0.0;      // rad/s
-  double forward = 0.0;       // manual drive, +1 forward, -1 backward (this will be ignored when automatic is on)
-  double lateral = 0.0;       // manual drive, +1 left, -1 right (this will be ignored when automatic is on)
-  Gait gait = Gait::Tripod;   // Ripple/Wave back to Tripod
+  double frequency = 1.5;        // gait cycles per second
+  double stride = 0.10;          // foot sweep per cycle, meters
+  double stanceHeight = 0.16;    // trunk height while walking, meters
+  double speed = 1.0;            // frequency multiplier; 1.0 = nominal
+  double turnRate = 0.0;         // rad/s
+  double forward = 0.0;          // manual drive, +1 forward, -1 backward (this will be ignored when automatic is on)
+  double lateral = 0.0;          // manual drive, +1 left, -1 right (this will be ignored when automatic is on)
+  Gait gait = Gait::Tripod;      // Ripple/Wave back to Tripod
+  double levelingStrength = 1.0; // normalized pitch correction; 0.0 will disable levelling
 };
 
 class Control {
@@ -86,6 +87,7 @@ private:
   };
 
   void rebindModel();
+  void updateStaticStandTargets();
 
   int findLegBodyIdBy(const mjModel& model, int legId) const;
   int findFemurBodyIdBy(const mjModel& model, int legId) const;
@@ -101,6 +103,7 @@ private:
 
   double calculateSmoothstepBlendFraction(const double& timeFraction) const;
   double calculatePhaseAdvancePerStep() const;
+  double calculateLeveledHeightScale(int legId, double stanceHeight) const;
   double calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const;
   double calculateFemurTargetAngle(const double& heightScale) const;
   double calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const;
@@ -132,4 +135,8 @@ private:
   std::array<double, kLegCount> coxaLimit_;
   std::array<double, kLegCount> footReach_;
   std::array<double, kLegCount> lateralPush_;
+  std::array<double, kLegCount> foreAftLegPosition_;
+
+  std::array<std::array<double, kLegJointCount>, kLegCount> minimumTargetAngles_;
+  std::array<std::array<double, kLegJointCount>, kLegCount> maximumTargetAngles_;
 };
