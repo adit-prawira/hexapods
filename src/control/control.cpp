@@ -76,6 +76,7 @@ void Control::holdStandPose() {
   isSitting_ = false;
   poseTransition_.reset();
 
+  clearStanceTargets();
   updateStaticStandTargets();
 }
 
@@ -86,6 +87,8 @@ void Control::startWalking() {
   pendingSit_ = false;
   isSitting_ = false;
   poseTransition_.reset();
+
+  clearStanceTargets();
 }
 
 void Control::sit() {
@@ -202,8 +205,16 @@ void Control::update() {
     const double femurTargetAngle = calculateFemurTargetAngle(heightScale);
     const double tibiaTargetAngle = calculateTibiaTargetAngle(legPhase, heightScale, dutyFactor);
 
+    const bool legIsInStancePhase = legPhase < dutyFactor;
+    if (legIsInStancePhase) {
+      setTerrainAwareStanceTarget(legId, coxaTargetAngle, parameters_.stanceHeight);
+      continue;
+    }
+
+    stanceTargets_[legId].active = false;
     setLegTargetAngles(legId, coxaTargetAngle, femurTargetAngle, tibiaTargetAngle);
   }
+
   const double previousGaitPhase = gaitPhase_;
   gaitPhase_ += calculatePhaseAdvancePerStep();
 
@@ -229,11 +240,12 @@ void Control::rebindModel() {
     const int femurBodyId = findFemurBodyIdBy(world_.model(), legId);
     const int tibiaBodyId = findTibiaBodyIdBy(world_.model(), legId);
     const int footGeometryId = findFootGeometryIdBy(world_.model(), legId);
-
-    bool isMissingBodyComponent = legBodyId < 0 || femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0;
+    const int footSiteId = findFootSiteIdBy(world_.model(), legId);
+    bool isMissingBodyComponent = legBodyId < 0 || femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0 || footSiteId < 0;
     if (isMissingBodyComponent)
       throw std::runtime_error("model is missing some leg bodies or feet component");
 
+    legMountBodyIds_[legId] = legBodyId;
     const int coxaActuator = findCoxaActuatorIdBy(world_.model(), legId);
     if (coxaActuator < 0)
       throw std::runtime_error("model is missing a coxa actuator");
@@ -251,8 +263,9 @@ void Control::rebindModel() {
     // stance reach: horizontal coxa-axis-to-foot distance in the stand pose.
     const double coxaLength = world_.model().body_pos[kSpatialDimensions * femurBodyId];
     const double femurLength = world_.model().body_pos[kSpatialDimensions * tibiaBodyId];
-    const double tibiaLength = world_.model().geom_pos[kSpatialDimensions * footGeometryId];
+    const double tibiaLength = world_.model().site_pos[kSpatialDimensions * footSiteId];
 
+    legKinematics_[legId] = {coxaLength, femurLength, tibiaLength};
     footReach_[legId] = coxaLength + femurLength * std::cos(kStandFemur) + tibiaLength * std::cos(kStandFemur + kStandTibia);
 
     for (int jointIndex = 0; jointIndex < kLegJointCount; ++jointIndex) {
@@ -285,11 +298,127 @@ void Control::rebindModel() {
 
 void Control::updateStaticStandTargets() {
   for (int legId = 0; legId < kLegCount; ++legId) {
-    const double heightScale = calculateLeveledHeightScale(legId, kNominalStandHeight);
-    const double femurTargetAngle = calculateFemurTargetAngle(heightScale);
-    const double tibiaTargetAngle = kStandTibia * heightScale;
-    setLegTargetAngles(legId, kStandCoxa, femurTargetAngle, tibiaTargetAngle);
+    setTerrainAwareStanceTarget(legId, kStandCoxa, kNominalStandHeight);
   }
+}
+
+void Control::clearStanceTargets() {
+  for (StanceTarget& target : stanceTargets_)
+    target.active = false;
+}
+
+void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight) {
+  const auto useFlatGroundStanceTarget = [&] {
+    stanceTargets_[legId].active = false;
+    const double heightScale = calculateLeveledHeightScale(legId, stanceHeight);
+    setLegTargetAngles(legId, coxa, calculateFemurTargetAngle(heightScale), kStandTibia * heightScale);
+  };
+
+  StanceTarget& stanceTarget = stanceTargets_[legId];
+  const HorizontalPosition nominalPosition = calculateNominalFootPosition(legId, coxa);
+  const std::optional<TerrainObservation> terrain = world_.observeTerrain(nominalPosition.x, nominalPosition.y);
+  if (!terrain) {
+    useFlatGroundStanceTarget();
+    return;
+  }
+  stanceTarget = {true, nominalPosition.x, nominalPosition.y, terrain->position[2]};
+  const bool levelingIsDisabled = parameters_.levelingStrength == 0.0;
+  const bool terrainIsFlat = terrain->normal[2] > 0.999;
+  if (levelingIsDisabled || terrainIsFlat) {
+    useFlatGroundStanceTarget();
+    return;
+  }
+
+  const int mountBodyId = legMountBodyIds_[legId];
+  const double mountX = world_.data().xpos[kSpatialDimensions * mountBodyId];
+  const double mountY = world_.data().xpos[kSpatialDimensions * mountBodyId + 1];
+  const double mountZ = world_.data().xpos[kSpatialDimensions * mountBodyId + 2];
+  const std::optional<TerrainObservation> mountTerrain = world_.observeTerrain(mountX, mountY);
+  if (!mountTerrain) {
+    useFlatGroundStanceTarget();
+    return;
+  }
+
+  const double terrainRelativeHeight = stanceTarget.terrainHeight - mountTerrain->position[2];
+  const double levelingCorrection = calculateLeveledHeighCorrection(legId);
+  const WorldPosition worldTargetPosition = {
+      stanceTarget.x,
+      stanceTarget.y,
+      mountZ - stanceHeight + terrainRelativeHeight + levelingCorrection,
+  };
+  const LegJointTargets jointTargets = solveLegInverseKinematics(legId, worldTargetPosition);
+  setLegTargetAngles(legId, jointTargets.coxa, jointTargets.femur, jointTargets.tibia);
+}
+
+HorizontalPosition Control::calculateNominalFootPosition(int legId, double coxa) const {
+  const int mountBodyId = legMountBodyIds_[legId];
+  const mjtNum localFootPosition[kSpatialDimensions] = {footReach_[legId] * std::cos(coxa), footReach_[legId] * std::sin(coxa), 0.0};
+
+  mjtNum rotatedFootPosition[kSpatialDimensions] = {};
+  mju_rotVecQuat(rotatedFootPosition, localFootPosition, &world_.data().xquat[4 * mountBodyId]);
+
+  return HorizontalPosition{world_.data().xpos[kSpatialDimensions * mountBodyId] + rotatedFootPosition[0],
+                            world_.data().xpos[kSpatialDimensions * mountBodyId + 1] + rotatedFootPosition[1]};
+}
+
+LegJointTargets Control::solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const {
+  const int mountBodyId = legMountBodyIds_[legId];
+  const WorldPosition worldOffsetPosition = {
+      worldTargetPosition.x - world_.data().xpos[kSpatialDimensions * mountBodyId],
+      worldTargetPosition.y - world_.data().xpos[kSpatialDimensions * mountBodyId + 1],
+      worldTargetPosition.z - world_.data().xpos[kSpatialDimensions * mountBodyId + 2],
+  };
+
+  mjtNum inverseMountRotation[4];
+  mju_negQuat(inverseMountRotation, &world_.data().xquat[4 * mountBodyId]);
+  mjtNum localTargetPositionValues[kSpatialDimensions] = {};
+  mjtNum worldOffsetPositionValues[kSpatialDimensions] = {worldOffsetPosition.x, worldOffsetPosition.y, worldOffsetPosition.z};
+  mju_rotVecQuat(localTargetPositionValues, worldOffsetPositionValues, inverseMountRotation);
+
+  const WorldPosition localTargetPosition = {localTargetPositionValues[0], localTargetPositionValues[1], localTargetPositionValues[2]};
+
+  const double coxa = std::clamp(std::atan2(localTargetPosition.y, localTargetPosition.x), minimumTargetAngles_[legId][0], maximumTargetAngles_[legId][0]);
+
+  const double targetPlanarRadius = std::hypot(localTargetPosition.x, localTargetPosition.y);
+  const LegKinematics& kinematics = legKinematics_[legId];
+  double radial = targetPlanarRadius - kinematics.coxaOffset;
+  double downward = -localTargetPosition.z;
+
+  const auto reachAtTibiaAngle = [&](double tibia) {
+    return std::sqrt(kinematics.femurLength * kinematics.femurLength + kinematics.tibiaLength * kinematics.tibiaLength +
+                     2.0 * kinematics.femurLength * kinematics.tibiaLength * std::cos(tibia));
+  };
+
+  const double minimumReach = reachAtTibiaAngle(maximumTargetAngles_[legId][2]);
+  const double maximumReach = reachAtTibiaAngle(minimumTargetAngles_[legId][2]);
+
+  const double targetDistance = std::hypot(radial, downward);
+  const double boundedDistance = std::clamp(targetDistance, minimumReach, maximumReach);
+  const bool targetDistanceIsEffectivelyZero = targetDistance < 1e-12;
+  if (targetDistanceIsEffectivelyZero) {
+    radial = boundedDistance;
+    downward = 0.0;
+  } else {
+    radial *= boundedDistance / targetDistance;
+    downward *= boundedDistance / targetDistance;
+  }
+
+  const double targetDistanceSquared = radial * radial + downward * downward;
+  const double femurLengthSquared = kinematics.femurLength * kinematics.femurLength;
+  const double tibiaLengthSquared = kinematics.tibiaLength * kinematics.tibiaLength;
+  const double cosineDenominator = 2.0 * kinematics.femurLength * kinematics.tibiaLength;
+  const double tibiaCosine = std::clamp((targetDistanceSquared - femurLengthSquared - tibiaLengthSquared) / cosineDenominator, -1.0, 1.0);
+  const double tibia = std::clamp(std::acos(tibiaCosine), minimumTargetAngles_[legId][2], maximumTargetAngles_[legId][2]);
+
+  const double targetDirectionAngle = std::atan2(downward, radial);
+  const double tibiaHorizontalReach = kinematics.femurLength + kinematics.tibiaLength * std::cos(tibia);
+  const double tibiaVerticalReach = kinematics.tibiaLength * std::sin(tibia);
+  const double tibiaOffsetAngle = std::atan2(tibiaVerticalReach, tibiaHorizontalReach);
+  const double requestedFemurAngle = targetDirectionAngle - tibiaOffsetAngle;
+
+  const double femur = std::clamp(requestedFemurAngle, minimumTargetAngles_[legId][1], maximumTargetAngles_[legId][1]);
+
+  return LegJointTargets{coxa, femur, tibia};
 }
 
 bool Control::isTransitioningTo(Pose target) const { return poseTransition_.has_value() && poseTransition_->destination == target; }
@@ -313,6 +442,7 @@ void Control::beginPoseTransition(Pose destination) {
   }
   isWalking_ = false;
   isSitting_ = false;
+  clearStanceTargets();
   poseTransition_ = transition;
 }
 
@@ -383,9 +513,16 @@ int Control::findCoxaActuatorIdBy(const mjModel& model, int legId) const {
   return mj_name2id(&model, mjOBJ_ACTUATOR, coxaActuatorName);
 }
 
+int Control::findFootSiteIdBy(const mjModel& model, int legId) const {
+  char footName[32];
+  std::snprintf(footName, sizeof(footName), "leg%d_foot_tip", legId);
+  return mj_name2id(&model, mjOBJ_SITE, footName);
+}
+
 void Control::adoptNewGait() {
   activeGait_ = parameters_.gait;
   gaitPhase_ = 0.0;
+  clearStanceTargets();
 }
 
 double Control::calculateSmoothstepBlendFraction(const double& timeFraction) const {
@@ -395,13 +532,14 @@ double Control::calculateSmoothstepBlendFraction(const double& timeFraction) con
 
 double Control::calculatePhaseAdvancePerStep() const { return world_.timestep() * parameters_.frequency * parameters_.speed; }
 
-double Control::calculateLeveledHeightScale(int legId, double stanceHeight) const {
+double Control::calculateLeveledHeighCorrection(int legId) const {
   const double strength = std::clamp(parameters_.levelingStrength, 0.0, kMaximumLevelingStrength);
 
   const double requestedCorrection = kLevelingHeightGain * strength * world_.trunkPitch() * foreAftLegPosition_[legId];
-  const double heighCorrection = std::clamp(requestedCorrection, -kMaximumLevelingHeightCorrection, kMaximumLevelingHeightCorrection);
-  return (stanceHeight + heighCorrection) / kNominalStandHeight;
+  return std::clamp(requestedCorrection, -kMaximumLevelingHeightCorrection, kMaximumLevelingHeightCorrection);
 }
+
+double Control::calculateLeveledHeightScale(int legId, double stanceHeight) const { return (stanceHeight + calculateLeveledHeighCorrection(legId)) / kNominalStandHeight; }
 
 double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const {
   const double turnStride = footReach_[legId] * parameters_.turnRate / (parameters_.frequency * parameters_.speed);

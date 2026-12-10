@@ -5,10 +5,10 @@
   <default>
     <joint damping="0.5" armature="0.01"/>
     <default class="trunk">
-      <geom contype="2" conaffinity="1"/>
+      <geom contype="2" conaffinity="1" group="1"/>
     </default>
     <default class="leg">
-      <geom contype="2" conaffinity="1" density="200"/>
+      <geom contype="2" conaffinity="1" density="200" group="1"/>
     </default>
     <default class="coxa">
       <joint range="-0.7 0.7"/>
@@ -74,6 +74,7 @@
                     material="gunmetal"/>
               <geom name="leg0_foot" class="leg" type="mesh" mesh="foot_mesh" pos="0.26 0 0" mass="0.02"
                     friction="1.5 0.005 0.0001" material="amber"/>
+              <site name="leg0_foot_tip" pos="0.32 0 0" size="0.001" rgba="1 0 0 0"/>
             </body>
           </body>
         </body>
@@ -99,6 +100,7 @@
                     material="gunmetal"/>
               <geom name="leg1_foot" class="leg" type="mesh" mesh="foot_mesh" pos="0.26 0 0" mass="0.02"
                     friction="1.5 0.005 0.0001" material="amber"/>
+              <site name="leg1_foot_tip" pos="0.32 0 0" size="0.001" rgba="1 0 0 0"/>
             </body>
           </body>
         </body>
@@ -124,6 +126,7 @@
                     material="gunmetal"/>
               <geom name="leg2_foot" class="leg" type="mesh" mesh="foot_mesh" pos="0.26 0 0" mass="0.02"
                     friction="1.5 0.005 0.0001" material="amber"/>
+              <site name="leg2_foot_tip" pos="0.32 0 0" size="0.001" rgba="1 0 0 0"/>
             </body>
           </body>
         </body>
@@ -149,6 +152,7 @@
                     material="gunmetal"/>
               <geom name="leg3_foot" class="leg" type="mesh" mesh="foot_mesh" pos="0.26 0 0" mass="0.02"
                     friction="1.5 0.005 0.0001" material="amber"/>
+              <site name="leg3_foot_tip" pos="0.32 0 0" size="0.001" rgba="1 0 0 0"/>
             </body>
           </body>
         </body>
@@ -174,6 +178,7 @@
                     material="gunmetal"/>
               <geom name="leg4_foot" class="leg" type="mesh" mesh="foot_mesh" pos="0.26 0 0" mass="0.02"
                     friction="1.5 0.005 0.0001" material="amber"/>
+              <site name="leg4_foot_tip" pos="0.32 0 0" size="0.001" rgba="1 0 0 0"/>
             </body>
           </body>
         </body>
@@ -199,6 +204,7 @@
                     material="gunmetal"/>
               <geom name="leg5_foot" class="leg" type="mesh" mesh="foot_mesh" pos="0.26 0 0" mass="0.02"
                     friction="1.5 0.005 0.0001" material="amber"/>
+              <site name="leg5_foot_tip" pos="0.32 0 0" size="0.001" rgba="1 0 0 0"/>
             </body>
           </body>
         </body>

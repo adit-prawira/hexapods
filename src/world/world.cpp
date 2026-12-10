@@ -1,11 +1,15 @@
 #include "world/world.hpp"
 #include "mujoco/mujoco.h"
+#include "world/morphology.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 World::World(const std::string& modelPath) : terrain_(modelPath), model_(terrain_.model()) {
   data_ = mj_makeData(model_);
@@ -18,6 +22,7 @@ World::World(const std::string& modelPath) : terrain_(modelPath), model_(terrain
   trunkBodyId_ = mj_name2id(model_, mjOBJ_BODY, "trunk");
   if (trunkBodyId_ >= 0)
     startTrunkXPosition_ = data_->xpos[kSpatialDimensions * trunkBodyId_];
+  rebindFootIds();
 }
 
 World::~World() { mj_deleteData(data_); }
@@ -65,6 +70,7 @@ void World::loadTerrain(const std::string& modelPath) {
   trunkBodyId_ = replacementTrunkBodyId;
   startTrunkXPosition_ = replacementStartTrunkXPosition;
   stepIndex_ = 0;
+  rebindFootIds();
 
   if (actuationWasEnabled)
     enableActuation();
@@ -115,6 +121,96 @@ double World::trunkHeight() const {
 double World::traveledDistance() const {
   checkTrunkRequirement();
   return data_->xpos[kSpatialDimensions * trunkBodyId_] - startTrunkXPosition_;
+}
+
+FootObservation World::observeFoot(int legId) const {
+  const bool modelHasCompleteFootDefinition = legId >= 0 && legId < kLegCount && footGeometryIds_[legId] >= 0 && footSiteIds_[legId] >= 0;
+
+  if (!modelHasCompleteFootDefinition)
+    throw std::runtime_error("model has no complete foot definitions for leg " + std::to_string(legId));
+
+  const int footGeometryId = footGeometryIds_[legId];
+  const int footSiteId = footSiteIds_[legId];
+
+  FootObservation observation;
+
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    observation.tipPosition[axis] = data_->site_xpos[kSpatialDimensions * footSiteId + axis];
+
+  for (int contactIndex = 0; contactIndex < data_->ncon; ++contactIndex) {
+    const mjContact& contact = data_->contact[contactIndex];
+    const bool shouldSkipInactiveContact = contact.exclude != 0;
+    if (shouldSkipInactiveContact)
+      continue;
+
+    const bool footIsFirstObjectInContact = contact.geom[0] == footGeometryId;
+    const bool footIsSecondObjectInContact = contact.geom[1] == footGeometryId;
+    const bool isContactRelevantToObservedFoot = footIsFirstObjectInContact || footIsSecondObjectInContact;
+
+    if (!isContactRelevantToObservedFoot)
+      continue;
+
+    const int terrainGeometryId = footIsFirstObjectInContact ? contact.geom[1] : contact.geom[0];
+    const int contactInvolveValidTerrain = terrainGeometryId >= 0 && model_->geom_group[terrainGeometryId] == 0;
+
+    if (!contactInvolveValidTerrain)
+      continue;
+
+    const double normalDirection = footIsFirstObjectInContact ? -1.0 : 1.0;
+    TerrainContactObservation terrainContact;
+    terrainContact.geometryId = terrainGeometryId;
+    terrainContact.signedDistance = contact.dist;
+
+    for (int axis = 0; axis < kSpatialDimensions; ++axis) {
+      terrainContact.position[axis] = contact.pos[axis];
+      terrainContact.normal[axis] = normalDirection * contact.frame[axis];
+    }
+
+    observation.terrainContacts.push_back(terrainContact);
+  }
+
+  return observation;
+}
+
+std::optional<TerrainObservation> World::observeTerrain(double x, double y) const {
+  const double z = model_->stat.center[2] + 2.0 * model_->stat.extent;
+  const mjtNum origin[kSpatialDimensions] = {x, y, z};
+
+  const mjtNum downward[kSpatialDimensions] = {0.0, 0.0, -1.0};
+  mjtByte includedGeometryGroups[mjNGROUP] = {};
+
+  includedGeometryGroups[0] = 1;
+
+  int geometryId = -1;
+  mjtNum normal[kSpatialDimensions] = {};
+
+  const mjtNum distance = mj_ray(model_, data_, origin, downward, includedGeometryGroups, 1, -1, &geometryId, normal);
+  const bool terrainSurfaceWasFound = distance >= 0.0 && geometryId >= 0;
+  if (!terrainSurfaceWasFound)
+    return std::nullopt;
+
+  const double normalDirection = normal[2] < 0.0 ? -1.0 : 1.0;
+  TerrainObservation observation;
+  observation.geometryId = geometryId;
+  observation.position = {x, y, origin[2] - distance};
+
+  for (int axis = 0; axis < kSpatialDimensions; ++axis)
+    observation.normal[axis] = normalDirection * normal[axis];
+
+  return observation;
+}
+
+void World::rebindFootIds() {
+  for (int legId = 0; legId < kLegCount; ++legId) {
+    char footGeometryName[32];
+    char footSiteName[32];
+
+    std::snprintf(footGeometryName, sizeof(footGeometryName), "leg%d_foot", legId);
+    std::snprintf(footSiteName, sizeof(footSiteName), "leg%d_foot_tip", legId);
+    footGeometryIds_[legId] = mj_name2id(model_, mjOBJ_GEOM, footGeometryName);
+
+    footSiteIds_[legId] = mj_name2id(model_, mjOBJ_SITE, footSiteName);
+  }
 }
 
 void World::checkTrunkRequirement() const {

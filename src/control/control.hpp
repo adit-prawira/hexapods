@@ -1,7 +1,9 @@
 #pragma once
+#include "world/morphology.hpp"
 #include "world/world.hpp"
 #include <array>
 #include <mujoco/mjmodel.h>
+#include <optional>
 
 struct GaitParameters {
   enum class Gait { Tripod, Ripple, Wave };
@@ -15,6 +17,23 @@ struct GaitParameters {
   double lateral = 0.0;          // manual drive, +1 left, -1 right (this will be ignored when automatic is on)
   Gait gait = Gait::Tripod;      // Ripple/Wave back to Tripod
   double levelingStrength = 1.0; // normalized pitch correction; 0.0 will disable levelling
+};
+
+struct HorizontalPosition {
+  double x = 0.0;
+  double y = 0.0;
+};
+
+struct WorldPosition {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+};
+
+struct LegJointTargets {
+  double coxa = 0.0;
+  double femur = 0.0;
+  double tibia = 0.0;
 };
 
 class Control {
@@ -69,9 +88,6 @@ public:
   void resetForNewModel();
 
 private:
-  static constexpr int kLegCount = 6;
-  static constexpr int kLegJointCount = 3;
-
   struct PoseTransition {
     Pose destination = Pose::Sit;
     std::array<double, kLegCount * kLegJointCount> startTargets{};
@@ -86,14 +102,33 @@ private:
     int stepsElapsed = 0;
   };
 
+  struct LegKinematics {
+    double coxaOffset = 0.0;
+    double femurLength = 0.0;
+    double tibiaLength = 0.0;
+  };
+
+  struct StanceTarget {
+    bool active = false;
+    double x = 0.0;
+    double y = 0.0;
+    double terrainHeight = 0.0;
+  };
+
   void rebindModel();
   void updateStaticStandTargets();
+  void clearStanceTargets();
+  void setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight);
+
+  HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
+  LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;
 
   int findLegBodyIdBy(const mjModel& model, int legId) const;
   int findFemurBodyIdBy(const mjModel& model, int legId) const;
   int findTibiaBodyIdBy(const mjModel& model, int legId) const;
   int findFootGeometryIdBy(const mjModel& model, int legId) const;
   int findCoxaActuatorIdBy(const mjModel& model, int legId) const;
+  int findFootSiteIdBy(const mjModel& model, int legId) const;
 
   void adoptNewGait();
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
@@ -107,8 +142,8 @@ private:
   double calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const;
   double calculateFemurTargetAngle(const double& heightScale) const;
   double calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const;
-
   double calculateCommandedStride(int legId) const;
+  double calculateLeveledHeighCorrection(int legId) const;
 
   void beginPoseTransition(Pose destination);
   void advancePoseTransition();
@@ -136,6 +171,9 @@ private:
   std::array<double, kLegCount> footReach_;
   std::array<double, kLegCount> lateralPush_;
   std::array<double, kLegCount> foreAftLegPosition_;
+  std::array<int, kLegCount> legMountBodyIds_{};
+  std::array<LegKinematics, kLegCount> legKinematics_{};
+  std::array<StanceTarget, kLegCount> stanceTargets_{};
 
   std::array<std::array<double, kLegJointCount>, kLegCount> minimumTargetAngles_;
   std::array<std::array<double, kLegJointCount>, kLegCount> maximumTargetAngles_;
