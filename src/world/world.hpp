@@ -1,14 +1,30 @@
 #pragma once
+#include "world/morphology.hpp"
 #include "world/terrain.hpp"
+#include <array>
 #include <cstdint>
 #include <mujoco/mujoco.h>
+#include <optional>
 #include <string>
+#include <vector>
 
-// MuJoCo position arrays store x, y, z per body or geom — one stride of 3.
-inline constexpr int kSpatialDimensions = 3;
+struct TerrainContactObservation {
+  int geometryId = -1;
+  std::array<double, kSpatialDimensions> position{};
+  std::array<double, kSpatialDimensions> normal{};
+  double signedDistance = 0.0;
+};
 
-// Spacial force dimension [force-x, force-y, force-z, torque-x, torque-y, torque-z]
-inline constexpr int kSpatialForceDimensions = 2 * kSpatialDimensions;
+struct FootObservation {
+  std::array<double, kSpatialDimensions> tipPosition{};
+  std::vector<TerrainContactObservation> terrainContacts;
+};
+
+struct TerrainObservation {
+  int geometryId = -1;
+  std::array<double, kSpatialDimensions> position{};
+  std::array<double, kSpatialDimensions> normal{};
+};
 
 class World {
 public:
@@ -50,10 +66,15 @@ public:
   double trunkPitch() const;            // leg-0-side elevation, radians
   double trunkHeight() const;           // trunk center above the floor, meters
   double traveledDistance() const;      // trunk displacement along the +x-axis since spawn/reset (meters)
+
+  FootObservation observeFoot(int legId) const;
+  std::optional<TerrainObservation> observeTerrain(double x, double y) const;
+
 private:
   // Throws when model has no trunk. Trunk observation can only be asked
   // of a world that has one
   void checkTrunkRequirement() const;
+  void rebindFootIds();
 
   Terrain terrain_;
   mjModel* model_ = nullptr;
@@ -62,4 +83,7 @@ private:
   uint64_t stepIndex_ = 0;
   int trunkBodyId_ = -1;
   double startTrunkXPosition_ = 0.0;
+
+  std::array<int, kLegCount> footGeometryIds_{};
+  std::array<int, kLegCount> footSiteIds_{};
 };

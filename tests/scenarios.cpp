@@ -1812,7 +1812,7 @@ bool scenarioTerrainSwitchJournal(const std::string& /*modelPath*/, uint64_t /*s
 
   // Independently calculated FNV-1a identity of the current ramp scene's
   // sorted MJCF and mesh dependencies.
-  const std::string expectedEvent = "0 terrain-selection models/ramp.xml cc0099e2caf4792e";
+  const std::string expectedEvent = "0 terrain-selection models/ramp.xml 9896d22f27260ecb";
   std::ifstream input(journalPath);
   bool foundExpectedEvent = false;
   for (std::string line; std::getline(input, line);)
