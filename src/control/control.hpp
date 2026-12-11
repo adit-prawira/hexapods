@@ -30,6 +30,11 @@ struct WorldPosition {
   double z = 0.0;
 };
 
+struct LegPlanePoint {
+  double radial = 0.0;
+  double downward = 0.0;
+};
+
 struct LegJointTargets {
   double coxa = 0.0;
   double femur = 0.0;
@@ -87,6 +92,12 @@ public:
   void resetGaitParameters();
   void resetForNewModel();
 
+  // Command a foot-tip target in world frame for one leg. The target is
+  // projected into the leg's feasible workspace before solving, so the
+  // written joint targets are always achievable. Immediate target write;
+  // the gait update overrides it while walking.
+  void commandFootTarget(int legId, const WorldPosition& worldTargetPosition);
+
 private:
   struct PoseTransition {
     Pose destination = Pose::Sit;
@@ -122,6 +133,7 @@ private:
 
   HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
   LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;
+  LegPlanePoint projectIntoLegWorkspace(int legId, LegPlanePoint target) const;
 
   int findLegBodyIdBy(const mjModel& model, int legId) const;
   int findFemurBodyIdBy(const mjModel& model, int legId) const;
