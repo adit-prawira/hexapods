@@ -130,6 +130,7 @@ private:
   void updateStaticStandTargets();
   void clearStanceTargets();
   void setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight);
+  std::optional<WorldPosition> inclinedStanceWorldTarget(int legId, double x, double y, double stanceHeight) const;
 
   HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
   LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;

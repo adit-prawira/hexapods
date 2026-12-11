@@ -398,6 +398,22 @@ void Control::clearStanceTargets() {
     target.active = false;
 }
 
+std::optional<WorldPosition> Control::inclinedStanceWorldTarget(int legId, double x, double y, double stanceHeight) const {
+  const std::optional<TerrainObservation> terrain = world_.observeTerrain(x, y);
+  if (!terrain || terrain->normal[2] > 0.999)
+    return std::nullopt;
+  const int mountBodyId = legMountBodyIds_[legId];
+  const double mountX = world_.data().xpos[kSpatialDimensions * mountBodyId];
+  const double mountY = world_.data().xpos[kSpatialDimensions * mountBodyId + 1];
+  const double mountZ = world_.data().xpos[kSpatialDimensions * mountBodyId + 2];
+  const std::optional<TerrainObservation> mountTerrain = world_.observeTerrain(mountX, mountY);
+  if (!mountTerrain)
+    return std::nullopt;
+  const double terrainRelativeHeight = terrain->position[2] - mountTerrain->position[2];
+  const double levelingCorrection = calculateLeveledHeighCorrection(legId);
+  return WorldPosition{x, y, mountZ - stanceHeight + terrainRelativeHeight + levelingCorrection};
+}
+
 void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight) {
   const auto useFlatGroundStanceTarget = [&] {
     stanceTargets_[legId].active = false;
@@ -405,39 +421,36 @@ void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceH
     setLegTargetAngles(legId, coxa, calculateFemurTargetAngle(heightScale), kStandTibia * heightScale);
   };
 
-  StanceTarget& stanceTarget = stanceTargets_[legId];
-  const HorizontalPosition nominalPosition = calculateNominalFootPosition(legId, coxa);
-  const std::optional<TerrainObservation> terrain = world_.observeTerrain(nominalPosition.x, nominalPosition.y);
-  if (!terrain) {
-    useFlatGroundStanceTarget();
-    return;
-  }
-  stanceTarget = {true, nominalPosition.x, nominalPosition.y, terrain->position[2]};
-  const bool levelingIsDisabled = parameters_.levelingStrength == 0.0;
-  const bool terrainIsFlat = terrain->normal[2] > 0.999;
-  if (levelingIsDisabled || terrainIsFlat) {
+  if (parameters_.levelingStrength == 0.0) {
     useFlatGroundStanceTarget();
     return;
   }
 
-  const int mountBodyId = legMountBodyIds_[legId];
-  const double mountX = world_.data().xpos[kSpatialDimensions * mountBodyId];
-  const double mountY = world_.data().xpos[kSpatialDimensions * mountBodyId + 1];
-  const double mountZ = world_.data().xpos[kSpatialDimensions * mountBodyId + 2];
-  const std::optional<TerrainObservation> mountTerrain = world_.observeTerrain(mountX, mountY);
-  if (!mountTerrain) {
-    useFlatGroundStanceTarget();
+  StanceTarget& anchor = stanceTargets_[legId];
+  const FootObservation foot = world_.observeFoot(legId);
+  const bool footOnTerrain = !foot.terrainContacts.empty();
+
+  if (!anchor.active) {
+    const HorizontalPosition aim = footOnTerrain ? HorizontalPosition{foot.tipPosition[0], foot.tipPosition[1]} : calculateNominalFootPosition(legId, coxa);
+    const std::optional<WorldPosition> worldTarget = inclinedStanceWorldTarget(legId, aim.x, aim.y, stanceHeight);
+    if (!worldTarget) {
+      useFlatGroundStanceTarget();
+      return;
+    }
+    const LegJointTargets jointTargets = solveLegInverseKinematics(legId, *worldTarget);
+    if (footOnTerrain)
+      anchor = {true, foot.tipPosition[0], foot.tipPosition[1], worldTarget->z};
+    setLegTargetAngles(legId, jointTargets.coxa, jointTargets.femur, jointTargets.tibia);
     return;
   }
 
-  const double terrainRelativeHeight = stanceTarget.terrainHeight - mountTerrain->position[2];
-  const double levelingCorrection = calculateLeveledHeighCorrection(legId);
-  const WorldPosition worldTargetPosition = {
-      stanceTarget.x,
-      stanceTarget.y,
-      mountZ - stanceHeight + terrainRelativeHeight + levelingCorrection,
-  };
-  const LegJointTargets jointTargets = solveLegInverseKinematics(legId, worldTargetPosition);
+  const std::optional<TerrainObservation> anchorTerrain = world_.observeTerrain(anchor.x, anchor.y);
+  if (!anchorTerrain) {
+    useFlatGroundStanceTarget();
+    return;
+  }
+  const WorldPosition worldTarget{anchor.x, anchor.y, anchorTerrain->position[2] + calculateLeveledHeighCorrection(legId)};
+  const LegJointTargets jointTargets = solveLegInverseKinematics(legId, worldTarget);
   setLegTargetAngles(legId, jointTargets.coxa, jointTargets.femur, jointTargets.tibia);
 }
 

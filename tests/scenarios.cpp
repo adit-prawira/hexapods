@@ -2860,6 +2860,159 @@ bool scenarioIkWorkspace(const std::string& /*modelPath*/, uint64_t /*seed*/) {
   return passed;
 }
 
+// ---------------------------------------------------------------------------
+// stance-contact (issue #39): terrain-aware supported-foot control. Supported
+// feet acquire, hold, and release world-fixed targets through bounded IK; the
+// claim is that planted feet grip the terrain without tunneling or excessive
+// penetration, and that disabling the support genuinely breaks the claim.
+//
+// Measurement semantics are #37's (LegContactTracker, solref-derived chatter
+// window, time-normalized tangential slip, complete-tunneling detection). The
+// scheduled-stance mirror is the tripod definition (offsets {0,.5,0,.5,0,.5},
+// duty 0.5) — the gate commands default tripod parameters and no gait events.
+//
+// Budgets ratified in #39 against the measured supported-vs-disabled gap:
+//   penetration: flat <= 15 mm, ramp <= 25 mm (~2x the contact-compliance worst).
+//   complete tunneling: zero tolerance.
+//   mid-stance slip (legPhase 0.15-0.35, the planted grip): <= 0.15 m/s.
+//   worst sustained-episode slip: flat <= 0.30 m/s, ramp <= 1.05 m/s. The flat
+//     budget sits between supported (0.167) and disabled (0.542). The ramp
+//     budget sits between anchoring-on (0.934) and anchoring-off-with-leveling
+//     (1.191), so the gate is sensitive to the supported-foot mechanism itself,
+//     not just to leveling. Ramp tunneling (supported 0, disabled 3) is the
+//     second ramp discriminator: it catches leveling being disabled.
+// ---------------------------------------------------------------------------
+
+struct StanceContactMetrics {
+  double worstPenetration = 0.0;
+  int tunnelingFlags = 0;
+  double worstSustainedSlip = 0.0;
+  double midStanceSlip = 0.0;
+};
+
+// Drives a 12 s manual forward walk after stand-up and collects the stance
+// quality metrics through the real simulation loop.
+StanceContactMetrics collectStanceContactMetrics(const std::string& modelPath, double levelingStrength) {
+  World world(modelPath);
+  Control control(world);
+  applySliderEvent(control, {0, InputEvent::Type::Slider, "levelingStrength " + std::to_string(levelingStrength)});
+  control.holdStandPose();
+  constexpr int standUpSteps = 2000;
+  for (int step = 0; step < standUpSteps; ++step)
+    world.step();
+  control.startWalking();
+  TeleopHeldKeys heldKeys;
+  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
+  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w press"});
+
+  const double timestep = world.timestep();
+  const int chatterSteps = contactChatterSteps(world.model(), timestep);
+  const double phasePerStep = timestep * control.gaitParameters().frequency * control.gaitParameters().speed;
+  constexpr std::array<double, kLegCount> tripodOffsets{0.0, 0.5, 0.0, 0.5, 0.0, 0.5};
+
+  StanceContactMetrics metrics;
+  std::array<LegContactTracker, kLegCount> trackers;
+  std::array<std::array<double, kSpatialDimensions>, kLegCount> lastContactTip{};
+  std::array<bool, kLegCount> previousContact{};
+  double midStanceTravel = 0.0;
+  double midStanceTime = 0.0;
+
+  constexpr int walkSteps = 6000; // 12 s at dt 0.002
+  for (int step = 0; step < walkSteps; ++step) {
+    control.update();
+    world.step();
+    const int stepStamp = static_cast<int>(world.stepIndex());
+
+    for (int leg = 0; leg < kLegCount; ++leg) {
+      const FootObservation foot = world.observeFoot(leg);
+      const std::optional<TerrainObservation> terrain = world.observeTerrain(foot.tipPosition[0], foot.tipPosition[1]);
+      trackers[leg].update(stepStamp, foot, terrain, timestep, chatterSteps);
+      for (const TerrainContactObservation& contact : foot.terrainContacts)
+        metrics.worstPenetration = std::min(metrics.worstPenetration, contact.signedDistance);
+
+      const bool contactPresent = !foot.terrainContacts.empty();
+      const double legPhase = std::fmod(step * phasePerStep + tripodOffsets[leg], 1.0);
+      if (contactPresent && previousContact[leg] && terrain) {
+        double normalComponent = 0.0;
+        std::array<double, kSpatialDimensions> tipDelta{};
+        for (int axis = 0; axis < kSpatialDimensions; ++axis) {
+          tipDelta[axis] = foot.tipPosition[axis] - lastContactTip[leg][axis];
+          normalComponent += tipDelta[axis] * terrain->normal[axis];
+        }
+        double tangentialSquared = 0.0;
+        for (int axis = 0; axis < kSpatialDimensions; ++axis) {
+          const double tangential = tipDelta[axis] - normalComponent * terrain->normal[axis];
+          tangentialSquared += tangential * tangential;
+        }
+        if (legPhase >= 0.15 && legPhase <= 0.35) {
+          midStanceTravel += std::sqrt(tangentialSquared);
+          midStanceTime += timestep;
+        }
+      }
+      lastContactTip[leg] = foot.tipPosition;
+      previousContact[leg] = contactPresent;
+    }
+  }
+
+  for (int leg = 0; leg < kLegCount; ++leg) {
+    trackers[leg].finish();
+    metrics.tunnelingFlags += trackers[leg].tunnelingFlags;
+    for (const ContactEpisode& episode : trackers[leg].episodes) {
+      if (episode.contactSteps < chatterSteps)
+        continue;
+      metrics.worstSustainedSlip = std::max(metrics.worstSustainedSlip, episode.tangentialTravel / (episode.contactSteps * timestep));
+    }
+  }
+  metrics.midStanceSlip = midStanceTime > 0.0 ? midStanceTravel / midStanceTime : 0.0;
+  return metrics;
+}
+
+// Given the flat and ramp scenes driven with terrain-aware support enabled,
+// then planted feet stay inside the ratified penetration, tunneling, and slip
+// budgets; and given the identical drives with support disabled, then the same
+// claim-checker REJECTS them (the ramp feet tunnel, the flat feet scuff past the
+// slip budget). That disabled-rejection leg is the false-positive killer: a
+// gate that passed with support off would not be proving support does anything.
+bool scenarioStanceContact(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  const StanceContactMetrics flatSupported = collectStanceContactMetrics("models/hexapod.xml", 1.0);
+  const StanceContactMetrics rampSupported = collectStanceContactMetrics("models/ramp.xml", 1.0);
+  const StanceContactMetrics flatDisabled = collectStanceContactMetrics("models/hexapod.xml", 0.0);
+  const StanceContactMetrics rampDisabled = collectStanceContactMetrics("models/ramp.xml", 0.0);
+
+  constexpr double flatPenetrationBudget = 0.015;
+  constexpr double rampPenetrationBudget = 0.025;
+  constexpr double flatSustainedSlipBudget = 0.30;
+  constexpr double rampSustainedSlipBudget = 1.05;
+  constexpr double midStanceSlipBudget = 0.15;
+
+  const auto flatClaimsHold = [&](const StanceContactMetrics& metrics) {
+    return metrics.tunnelingFlags == 0 && metrics.worstPenetration >= -flatPenetrationBudget && metrics.worstSustainedSlip <= flatSustainedSlipBudget &&
+           metrics.midStanceSlip <= midStanceSlipBudget;
+  };
+  const auto rampClaimsHold = [&](const StanceContactMetrics& metrics) {
+    return metrics.tunnelingFlags == 0 && metrics.worstPenetration >= -rampPenetrationBudget && metrics.worstSustainedSlip <= rampSustainedSlipBudget &&
+           metrics.midStanceSlip <= midStanceSlipBudget;
+  };
+
+  const bool supportedPasses = flatClaimsHold(flatSupported) && rampClaimsHold(rampSupported);
+  const bool disabledRejected = !flatClaimsHold(flatDisabled) && !rampClaimsHold(rampDisabled);
+  const bool passed = supportedPasses && disabledRejected;
+
+  const auto report = [&](const char* label, const StanceContactMetrics& metrics) {
+    std::printf("  %s: penetration %.4f m, tunneling %d, worst sustained slip %.3f m/s, mid-stance slip %.3f m/s\n", label, metrics.worstPenetration, metrics.tunnelingFlags,
+                metrics.worstSustainedSlip, metrics.midStanceSlip);
+  };
+  std::printf("stance-contact: budgets penetration <= %.3f/%.3f m (flat/ramp), tunneling 0, mid-stance slip <= %.2f m/s, sustained slip <= %.2f/%.2f m/s:\n", flatPenetrationBudget,
+              rampPenetrationBudget, midStanceSlipBudget, flatSustainedSlipBudget, rampSustainedSlipBudget);
+  report("flat supported", flatSupported);
+  report("ramp supported", rampSupported);
+  report("flat disabled ", flatDisabled);
+  report("ramp disabled ", rampDisabled);
+  std::printf("stance-contact: supported feet grip within budgets on flat and ramp, and disabling support is rejected (flat slip / ramp tunneling): %s\n",
+              passed ? "PASS" : "FAIL");
+  return passed;
+}
+
 // Self-registration: the gates exist in the suite because this initializer
 // runs at startup, before main.
 const bool registered = [] {
@@ -2894,6 +3047,7 @@ const bool registered = [] {
   verification::registerScenario("journal-event-types", &scenarioJournalEventTypes);
   verification::registerScenario("contact-observations", &scenarioContactObservations);
   verification::registerScenario("ik-workspace", &scenarioIkWorkspace);
+  verification::registerScenario("stance-contact", &scenarioStanceContact);
   return true;
 }();
 
