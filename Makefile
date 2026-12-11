@@ -46,6 +46,7 @@ test: build
 	$(BUILD_DIR)/hexapods --scenario dance
 	$(BUILD_DIR)/hexapods --scenario contact-observations
 	$(BUILD_DIR)/hexapods --scenario ik-workspace
+	$(BUILD_DIR)/hexapods --scenario stance-contact
 	@echo "all scenario gates passed"
 
 format:
