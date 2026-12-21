@@ -30,6 +30,7 @@ test: build
 	$(BUILD_DIR)/hexapods --scenario terrain-switch
 	$(BUILD_DIR)/hexapods --scenario terrain-switch-no-op
 	$(BUILD_DIR)/hexapods --scenario terrain-switch-rollback
+	$(BUILD_DIR)/hexapods --scenario terrain-switch-rollback-actuator
 	$(BUILD_DIR)/hexapods --scenario terrain-switch-journal
 	$(BUILD_DIR)/hexapods --scenario journal-event-types
 	$(BUILD_DIR)/hexapods --scenario determinism

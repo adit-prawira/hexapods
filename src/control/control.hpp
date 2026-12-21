@@ -1,8 +1,8 @@
 #pragma once
+#include "control/leg_model.hpp"
 #include "world/morphology.hpp"
 #include "world/world.hpp"
 #include <array>
-#include <mujoco/mjmodel.h>
 #include <optional>
 
 struct GaitParameters {
@@ -113,12 +113,6 @@ private:
     int stepsElapsed = 0;
   };
 
-  struct LegKinematics {
-    double coxaOffset = 0.0;
-    double femurLength = 0.0;
-    double tibiaLength = 0.0;
-  };
-
   struct StanceTarget {
     bool active = false;
     double x = 0.0;
@@ -126,7 +120,6 @@ private:
     double terrainHeight = 0.0;
   };
 
-  void rebindModel();
   void updateStaticStandTargets();
   void clearStanceTargets();
   void setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight);
@@ -135,13 +128,6 @@ private:
   HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
   LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;
   LegPlanePoint projectIntoLegWorkspace(int legId, LegPlanePoint target) const;
-
-  int findLegBodyIdBy(const mjModel& model, int legId) const;
-  int findFemurBodyIdBy(const mjModel& model, int legId) const;
-  int findTibiaBodyIdBy(const mjModel& model, int legId) const;
-  int findFootGeometryIdBy(const mjModel& model, int legId) const;
-  int findCoxaActuatorIdBy(const mjModel& model, int legId) const;
-  int findFootSiteIdBy(const mjModel& model, int legId) const;
 
   void adoptNewGait();
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
@@ -165,6 +151,7 @@ private:
   bool isInterruptingAnotherTransition() const;
 
   World& world_;
+  LegModel legModel_;
   GaitParameters parameters_;
   DriveMode driveMode_ = DriveMode::Automatic;
 
@@ -178,16 +165,5 @@ private:
   std::optional<PoseTransition> poseTransition_;
   std::optional<Dance> dance_;
 
-  std::array<double, kLegCount> sweepSign_;
-  std::array<double, kLegCount> sideSign_;
-  std::array<double, kLegCount> coxaLimit_;
-  std::array<double, kLegCount> footReach_;
-  std::array<double, kLegCount> lateralPush_;
-  std::array<double, kLegCount> foreAftLegPosition_;
-  std::array<int, kLegCount> legMountBodyIds_{};
-  std::array<LegKinematics, kLegCount> legKinematics_{};
   std::array<StanceTarget, kLegCount> stanceTargets_{};
-
-  std::array<std::array<double, kLegJointCount>, kLegCount> minimumTargetAngles_;
-  std::array<std::array<double, kLegJointCount>, kLegCount> maximumTargetAngles_;
 };
