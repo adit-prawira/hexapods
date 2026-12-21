@@ -1,4 +1,5 @@
 #pragma once
+#include "control/leg_ik.hpp"
 #include "control/leg_model.hpp"
 #include "world/morphology.hpp"
 #include "world/world.hpp"
@@ -28,17 +29,6 @@ struct WorldPosition {
   double x = 0.0;
   double y = 0.0;
   double z = 0.0;
-};
-
-struct LegPlanePoint {
-  double radial = 0.0;
-  double downward = 0.0;
-};
-
-struct LegJointTargets {
-  double coxa = 0.0;
-  double femur = 0.0;
-  double tibia = 0.0;
 };
 
 class Control {
@@ -127,7 +117,6 @@ private:
 
   HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
   LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;
-  LegPlanePoint projectIntoLegWorkspace(int legId, LegPlanePoint target) const;
 
   void adoptNewGait();
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);

@@ -10,7 +10,6 @@ struct LegKinematics {
 };
 
 struct LegBinding {
-  int mountBodyId = -1;
   std::array<int, kLegJointCount> actuatorIds{};
   std::array<double, kLegJointCount> minimumTargetAngles{};
   std::array<double, kLegJointCount> maximumTargetAngles{};

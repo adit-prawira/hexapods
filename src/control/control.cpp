@@ -5,9 +5,6 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
-#include <mujoco/mjmodel.h>
-#include <mujoco/mjtype.h>
-#include <mujoco/mujoco.h>
 #include <numbers>
 #include <stdexcept>
 
@@ -64,97 +61,6 @@ constexpr double kGaitDuty[3] = {0.5, 2.0 / 3, 5.0 / 6};
 constexpr double kMaximumLevelingStrength = 2.0;
 constexpr double kLevelingHeightGain = 0.4;
 constexpr double kMaximumLevelingHeightCorrection = 0.06;
-
-struct LegWorkspace {
-  double femurLength = 0.0;
-  double tibiaLength = 0.0;
-  double minimumFemur = 0.0;
-  double maximumFemur = 0.0;
-  double minimumTibia = 0.0;
-  double maximumTibia = 0.0;
-  double minimumReach = 0.0;
-  double maximumReach = 0.0;
-  double femurSweep = 0.0;
-  double tibiaSweep = 0.0;
-};
-
-double reachAtTibia(const LegWorkspace& workspace, double tibia) {
-  return std::sqrt(workspace.femurLength * workspace.femurLength + workspace.tibiaLength * workspace.tibiaLength +
-                   2.0 * workspace.femurLength * workspace.tibiaLength * std::cos(tibia));
-}
-
-double tibiaOffsetAngle(const LegWorkspace& workspace, double tibia) {
-  return std::atan2(workspace.tibiaLength * std::sin(tibia), workspace.femurLength + workspace.tibiaLength * std::cos(tibia));
-}
-
-LegWorkspace makeLegWorkspace(double femurLength, double tibiaLength, double minimumFemur, double maximumFemur, double minimumTibia, double maximumTibia) {
-  LegWorkspace workspace;
-  workspace.femurLength = femurLength;
-  workspace.tibiaLength = tibiaLength;
-  workspace.minimumFemur = minimumFemur;
-  workspace.maximumFemur = maximumFemur;
-  workspace.minimumTibia = minimumTibia;
-  workspace.maximumTibia = maximumTibia;
-  workspace.minimumReach = reachAtTibia(workspace, maximumTibia);
-  workspace.maximumReach = reachAtTibia(workspace, minimumTibia);
-  workspace.femurSweep = maximumFemur - minimumFemur;
-  workspace.tibiaSweep = maximumTibia - minimumTibia;
-  return workspace;
-}
-
-double clampAngleIntoSector(double angle, double sectorStart, double sectorSweep) {
-  double relativeAngle = std::fmod(angle - sectorStart, 2.0 * std::numbers::pi);
-  if (relativeAngle < 0.0)
-    relativeAngle += 2.0 * std::numbers::pi;
-  return sectorStart + std::min(relativeAngle, sectorSweep);
-}
-
-LegPlanePoint nearestPointOnArc(LegPlanePoint center, double radius, double startAngle, double sweep, LegPlanePoint target) {
-  const double bearing = std::atan2(target.downward - center.downward, target.radial - center.radial);
-  const double arcAngle = clampAngleIntoSector(bearing, startAngle, sweep);
-  return {center.radial + radius * std::cos(arcAngle), center.downward + radius * std::sin(arcAngle)};
-}
-
-// Reach violations keep the foot's bearing toward the target: the gait relies
-// on direction-preserving reach adjustment.
-LegPlanePoint restoreReachAlongBearing(const LegWorkspace& workspace, double reach, double tibiaAtReach, LegPlanePoint target) {
-  const double bearing = std::atan2(target.downward, target.radial);
-  const double sectorStart = tibiaOffsetAngle(workspace, tibiaAtReach) + workspace.minimumFemur;
-  const double projectedBearing = clampAngleIntoSector(bearing, sectorStart, workspace.femurSweep);
-  return {reach * std::cos(projectedBearing), reach * std::sin(projectedBearing)};
-}
-
-bool workspaceContains(const LegWorkspace& workspace, LegPlanePoint target) {
-  const double distance = std::hypot(target.radial, target.downward);
-  if (distance < workspace.minimumReach || distance > workspace.maximumReach)
-    return false;
-  const double tibiaCosine =
-      (distance * distance - workspace.femurLength * workspace.femurLength - workspace.tibiaLength * workspace.tibiaLength) / (2.0 * workspace.femurLength * workspace.tibiaLength);
-  const double tibia = std::acos(std::clamp(tibiaCosine, -1.0, 1.0));
-  const double femur = std::atan2(target.downward, target.radial) - tibiaOffsetAngle(workspace, tibia);
-  return femur >= workspace.minimumFemur && femur <= workspace.maximumFemur;
-}
-
-LegPlanePoint nearestBoundaryPoint(const LegWorkspace& workspace, LegPlanePoint target) {
-  const LegPlanePoint femurOrigin{0.0, 0.0};
-  const LegPlanePoint minimumFemurCenter{workspace.femurLength * std::cos(workspace.minimumFemur), workspace.femurLength * std::sin(workspace.minimumFemur)};
-  const LegPlanePoint maximumFemurCenter{workspace.femurLength * std::cos(workspace.maximumFemur), workspace.femurLength * std::sin(workspace.maximumFemur)};
-  const double outerArcStart = tibiaOffsetAngle(workspace, workspace.minimumTibia) + workspace.minimumFemur;
-  const double innerArcStart = tibiaOffsetAngle(workspace, workspace.maximumTibia) + workspace.minimumFemur;
-
-  const std::array<LegPlanePoint, 4> boundaryPoints{
-      nearestPointOnArc(femurOrigin, workspace.maximumReach, outerArcStart, workspace.femurSweep, target),
-      nearestPointOnArc(femurOrigin, workspace.minimumReach, innerArcStart, workspace.femurSweep, target),
-      nearestPointOnArc(minimumFemurCenter, workspace.tibiaLength, workspace.minimumFemur + workspace.minimumTibia, workspace.tibiaSweep, target),
-      nearestPointOnArc(maximumFemurCenter, workspace.tibiaLength, workspace.maximumFemur + workspace.minimumTibia, workspace.tibiaSweep, target)};
-
-  const auto distanceSquared = [&](LegPlanePoint point) {
-    const double radialDelta = point.radial - target.radial;
-    const double downwardDelta = point.downward - target.downward;
-    return radialDelta * radialDelta + downwardDelta * downwardDelta;
-  };
-  return *std::min_element(boundaryPoints.begin(), boundaryPoints.end(), [&](LegPlanePoint left, LegPlanePoint right) { return distanceSquared(left) < distanceSquared(right); });
-}
 } // namespace
 
 Control::Control(World& world) : world_(world), legModel_(world, kStandFemur, kStandTibia) {}
@@ -338,17 +244,13 @@ std::optional<WorldPosition> Control::inclinedStanceWorldTarget(int legId, doubl
   const std::optional<TerrainObservation> terrain = world_.observeTerrain(x, y);
   if (!terrain || terrain->normal[2] > 0.999)
     return std::nullopt;
-  const LegBinding& binding = legModel_.leg(legId);
-  const int mountBodyId = binding.mountBodyId;
-  const double mountX = world_.data().xpos[kSpatialDimensions * mountBodyId];
-  const double mountY = world_.data().xpos[kSpatialDimensions * mountBodyId + 1];
-  const double mountZ = world_.data().xpos[kSpatialDimensions * mountBodyId + 2];
-  const std::optional<TerrainObservation> mountTerrain = world_.observeTerrain(mountX, mountY);
+  const LegMountObservation mount = world_.observeLegMount(legId);
+  const std::optional<TerrainObservation> mountTerrain = world_.observeTerrain(mount.position[0], mount.position[1]);
   if (!mountTerrain)
     return std::nullopt;
   const double terrainRelativeHeight = terrain->position[2] - mountTerrain->position[2];
   const double levelingCorrection = calculateLeveledHeighCorrection(legId);
-  return WorldPosition{x, y, mountZ - stanceHeight + terrainRelativeHeight + levelingCorrection};
+  return WorldPosition{x, y, mount.position[2] - stanceHeight + terrainRelativeHeight + levelingCorrection};
 }
 
 void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight) {
@@ -392,69 +294,27 @@ void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceH
 }
 
 HorizontalPosition Control::calculateNominalFootPosition(int legId, double coxa) const {
-  const LegBinding& binding = legModel_.leg(legId);
-  const int mountBodyId = binding.mountBodyId;
-  const mjtNum localFootPosition[kSpatialDimensions] = {binding.footReach * std::cos(coxa), binding.footReach * std::sin(coxa), 0.0};
+  const LegMountObservation mount = world_.observeLegMount(legId);
+  const double footReach = legModel_.leg(legId).footReach;
+  const double localForward = footReach * std::cos(coxa);
+  const double localLeft = footReach * std::sin(coxa);
 
-  mjtNum rotatedFootPosition[kSpatialDimensions] = {};
-  mju_rotVecQuat(rotatedFootPosition, localFootPosition, &world_.data().xquat[4 * mountBodyId]);
-
-  return HorizontalPosition{world_.data().xpos[kSpatialDimensions * mountBodyId] + rotatedFootPosition[0],
-                            world_.data().xpos[kSpatialDimensions * mountBodyId + 1] + rotatedFootPosition[1]};
+  return HorizontalPosition{mount.position[0] + localForward * mount.forward[0] + localLeft * mount.left[0],
+                            mount.position[1] + localForward * mount.forward[1] + localLeft * mount.left[1]};
 }
 
 LegJointTargets Control::solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const {
-  const LegBinding& binding = legModel_.leg(legId);
-  const int mountBodyId = binding.mountBodyId;
-  const WorldPosition worldOffsetPosition = {
-      worldTargetPosition.x - world_.data().xpos[kSpatialDimensions * mountBodyId],
-      worldTargetPosition.y - world_.data().xpos[kSpatialDimensions * mountBodyId + 1],
-      worldTargetPosition.z - world_.data().xpos[kSpatialDimensions * mountBodyId + 2],
-  };
+  const LegMountObservation mount = world_.observeLegMount(legId);
+  const double offsetX = worldTargetPosition.x - mount.position[0];
+  const double offsetY = worldTargetPosition.y - mount.position[1];
+  const double offsetZ = worldTargetPosition.z - mount.position[2];
 
-  mjtNum inverseMountRotation[4];
-  mju_negQuat(inverseMountRotation, &world_.data().xquat[4 * mountBodyId]);
-  mjtNum localTargetPositionValues[kSpatialDimensions] = {};
-  mjtNum worldOffsetPositionValues[kSpatialDimensions] = {worldOffsetPosition.x, worldOffsetPosition.y, worldOffsetPosition.z};
-  mju_rotVecQuat(localTargetPositionValues, worldOffsetPositionValues, inverseMountRotation);
+  // Mount-local target: project the world offset onto the mount's axes.
+  const double localX = offsetX * mount.forward[0] + offsetY * mount.forward[1] + offsetZ * mount.forward[2];
+  const double localY = offsetX * mount.left[0] + offsetY * mount.left[1] + offsetZ * mount.left[2];
+  const double localZ = offsetX * mount.up[0] + offsetY * mount.up[1] + offsetZ * mount.up[2];
 
-  const WorldPosition localTargetPosition = {localTargetPositionValues[0], localTargetPositionValues[1], localTargetPositionValues[2]};
-
-  const double coxa = std::clamp(std::atan2(localTargetPosition.y, localTargetPosition.x), binding.minimumTargetAngles[0], binding.maximumTargetAngles[0]);
-
-  const LegKinematics& kinematics = binding.kinematics;
-  const LegPlanePoint target{std::hypot(localTargetPosition.x, localTargetPosition.y) - kinematics.coxaOffset, -localTargetPosition.z};
-  const LegPlanePoint projected = projectIntoLegWorkspace(legId, target);
-
-  const double projectedDistanceSquared = projected.radial * projected.radial + projected.downward * projected.downward;
-  const double femurLengthSquared = kinematics.femurLength * kinematics.femurLength;
-  const double tibiaLengthSquared = kinematics.tibiaLength * kinematics.tibiaLength;
-  const double cosineDenominator = 2.0 * kinematics.femurLength * kinematics.tibiaLength;
-  const double tibiaCosine = std::clamp((projectedDistanceSquared - femurLengthSquared - tibiaLengthSquared) / cosineDenominator, -1.0, 1.0);
-  const double tibia = std::acos(tibiaCosine);
-
-  const double targetDirectionAngle = std::atan2(projected.downward, projected.radial);
-  const double tibiaHorizontalReach = kinematics.femurLength + kinematics.tibiaLength * std::cos(tibia);
-  const double tibiaVerticalReach = kinematics.tibiaLength * std::sin(tibia);
-  const double tibiaOffset = std::atan2(tibiaVerticalReach, tibiaHorizontalReach);
-  const double femur = targetDirectionAngle - tibiaOffset;
-
-  return LegJointTargets{coxa, femur, tibia};
-}
-
-LegPlanePoint Control::projectIntoLegWorkspace(int legId, LegPlanePoint target) const {
-  const LegBinding& binding = legModel_.leg(legId);
-  const LegKinematics& kinematics = binding.kinematics;
-  const LegWorkspace workspace = makeLegWorkspace(kinematics.femurLength, kinematics.tibiaLength, binding.minimumTargetAngles[1], binding.maximumTargetAngles[1],
-                                                  binding.minimumTargetAngles[2], binding.maximumTargetAngles[2]);
-  const double distance = std::hypot(target.radial, target.downward);
-  if (distance < workspace.minimumReach)
-    return restoreReachAlongBearing(workspace, workspace.minimumReach, workspace.maximumTibia, target);
-  if (distance > workspace.maximumReach)
-    return restoreReachAlongBearing(workspace, workspace.maximumReach, workspace.minimumTibia, target);
-  if (workspaceContains(workspace, target))
-    return target;
-  return nearestBoundaryPoint(workspace, target);
+  return leg_ik::solveInverseKinematics(legModel_.leg(legId), localX, localY, localZ);
 }
 
 void Control::commandFootTarget(int legId, const WorldPosition& worldTargetPosition) {

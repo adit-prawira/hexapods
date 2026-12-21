@@ -10,11 +10,6 @@
 
 namespace {
 constexpr const char* kJointNames[kLegJointCount] = {"coxa", "femur", "tibia"};
-int findLegBodyIdBy(const mjModel& model, int legId) {
-  char legName[16];
-  std::snprintf(legName, sizeof(legName), "leg%d", legId);
-  return mj_name2id(&model, mjOBJ_BODY, legName);
-};
 
 int findFemurBodyIdBy(const mjModel& model, int legId) {
   char femurName[16];
@@ -53,34 +48,30 @@ void LegModel::rebind(World& world) { bind(world); }
 
 void LegModel::bind(World& world) {
   const mjModel& model = world.model();
-  const mjData& data = world.data();
 
   for (int legId = 0; legId < kLegCount; ++legId) {
     LegBinding& binding = legs_[legId];
-    const int legBodyId = findLegBodyIdBy(model, legId);
+    // Throws when the model has no mount for this leg.
+    const LegMountObservation mount = world.observeLegMount(legId);
     const int femurBodyId = findFemurBodyIdBy(model, legId);
     const int tibiaBodyId = findTibiaBodyIdBy(model, legId);
     const int footGeometryId = findFootGeometryIdBy(model, legId);
     const int footSiteId = findFootSiteIdBy(model, legId);
-    bool isMissingBodyComponent = legBodyId < 0 || femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0 || footSiteId < 0;
+    bool isMissingBodyComponent = femurBodyId < 0 || tibiaBodyId < 0 || footGeometryId < 0 || footSiteId < 0;
     if (isMissingBodyComponent)
       throw std::runtime_error("model is missing some leg bodies or feet component");
 
-    binding.mountBodyId = legBodyId;
     const int coxaActuator = findCoxaActuatorIdBy(model, legId);
     if (coxaActuator < 0)
       throw std::runtime_error("model is missing a coxa actuator");
 
     binding.coxaLimit = model.actuator_ctrlrange[2 * coxaActuator + 1];
-    binding.foreAftPosition = model.body_pos[kSpatialDimensions * legBodyId];
-    binding.sideSign = model.body_pos[kSpatialDimensions * legBodyId + 1] > 0.0 ? 1.0 : -1.0;
+    binding.foreAftPosition = mount.position[0];
+    binding.sideSign = mount.position[1] > 0.0 ? 1.0 : -1.0;
 
-    // mount direction at spawn;
-    const mjtNum mountForward[kSpatialDimensions] = {1, 0, 0};
-    mjtNum mountForwardWorld[kSpatialDimensions] = {0, 0, 0};
-    mju_rotVecQuat(mountForwardWorld, mountForward, &data.xquat[4 * legBodyId]);
-    binding.sweepSign = mountForwardWorld[1] > 0.0 ? -1.0 : 1.0;
-    binding.lateralPush = binding.sweepSign * mountForwardWorld[0];
+    // mount direction at spawn
+    binding.sweepSign = mount.forward[1] > 0.0 ? -1.0 : 1.0;
+    binding.lateralPush = binding.sweepSign * mount.forward[0];
 
     // stance reach: horizontal coxa-axis-to-foot distance in the stand pose.
     const double coxaLength = model.body_pos[kSpatialDimensions * femurBodyId];
