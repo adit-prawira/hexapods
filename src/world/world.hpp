@@ -26,6 +26,17 @@ struct TerrainObservation {
   std::array<double, kSpatialDimensions> normal{};
 };
 
+// Where a leg's mount is and how it is oriented, in world coordinates.
+// forward/left/up are the mount's local axes expressed in world frame —
+// an orthonormal basis, so callers convert between frames with dot products
+// and linear combinations instead of quaternion math.
+struct LegMountObservation {
+  std::array<double, kSpatialDimensions> position{};
+  std::array<double, kSpatialDimensions> forward{};
+  std::array<double, kSpatialDimensions> left{};
+  std::array<double, kSpatialDimensions> up{};
+};
+
 class World {
 public:
   explicit World(const std::string& modelPath);
@@ -69,12 +80,13 @@ public:
 
   FootObservation observeFoot(int legId) const;
   std::optional<TerrainObservation> observeTerrain(double x, double y) const;
+  LegMountObservation observeLegMount(int legId) const;
 
 private:
   // Throws when model has no trunk. Trunk observation can only be asked
   // of a world that has one
   void checkTrunkRequirement() const;
-  void rebindFootIds();
+  void rebindLegIds();
 
   Terrain terrain_;
   mjModel* model_ = nullptr;
@@ -84,6 +96,7 @@ private:
   int trunkBodyId_ = -1;
   double startTrunkXPosition_ = 0.0;
 
+  std::array<int, kLegCount> legMountBodyIds_{};
   std::array<int, kLegCount> footGeometryIds_{};
   std::array<int, kLegCount> footSiteIds_{};
 };

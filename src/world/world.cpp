@@ -22,7 +22,7 @@ World::World(const std::string& modelPath) : terrain_(modelPath), model_(terrain
   trunkBodyId_ = mj_name2id(model_, mjOBJ_BODY, "trunk");
   if (trunkBodyId_ >= 0)
     startTrunkXPosition_ = data_->xpos[kSpatialDimensions * trunkBodyId_];
-  rebindFootIds();
+  rebindLegIds();
 }
 
 World::~World() { mj_deleteData(data_); }
@@ -70,7 +70,7 @@ void World::loadTerrain(const std::string& modelPath) {
   trunkBodyId_ = replacementTrunkBodyId;
   startTrunkXPosition_ = replacementStartTrunkXPosition;
   stepIndex_ = 0;
-  rebindFootIds();
+  rebindLegIds();
 
   if (actuationWasEnabled)
     enableActuation();
@@ -199,17 +199,40 @@ std::optional<TerrainObservation> World::observeTerrain(double x, double y) cons
   return observation;
 }
 
-void World::rebindFootIds() {
+void World::rebindLegIds() {
   for (int legId = 0; legId < kLegCount; ++legId) {
+    char legMountName[16];
     char footGeometryName[32];
     char footSiteName[32];
 
+    std::snprintf(legMountName, sizeof(legMountName), "leg%d", legId);
     std::snprintf(footGeometryName, sizeof(footGeometryName), "leg%d_foot", legId);
     std::snprintf(footSiteName, sizeof(footSiteName), "leg%d_foot_tip", legId);
+    legMountBodyIds_[legId] = mj_name2id(model_, mjOBJ_BODY, legMountName);
     footGeometryIds_[legId] = mj_name2id(model_, mjOBJ_GEOM, footGeometryName);
-
     footSiteIds_[legId] = mj_name2id(model_, mjOBJ_SITE, footSiteName);
   }
+}
+
+LegMountObservation World::observeLegMount(int legId) const {
+  const bool modelHasLegMount = legId >= 0 && legId < kLegCount && legMountBodyIds_[legId] >= 0;
+  if (!modelHasLegMount)
+    throw std::runtime_error("model has no leg mount for leg " + std::to_string(legId));
+
+  const int mountBodyId = legMountBodyIds_[legId];
+  const int mountPositionOffset = kSpatialDimensions * mountBodyId;
+  const int mountMatrixOffset = kSpatialDimensions * kSpatialDimensions * mountBodyId;
+
+  LegMountObservation observation;
+  for (int axis = 0; axis < kSpatialDimensions; ++axis) {
+    observation.position[axis] = data_->xpos[mountPositionOffset + axis];
+    // xmat stores the mount rotation row-major; its columns are the mount's
+    // local axes expressed in world coordinates.
+    observation.forward[axis] = data_->xmat[mountMatrixOffset + kSpatialDimensions * axis];
+    observation.left[axis] = data_->xmat[mountMatrixOffset + kSpatialDimensions * axis + 1];
+    observation.up[axis] = data_->xmat[mountMatrixOffset + kSpatialDimensions * axis + 2];
+  }
+  return observation;
 }
 
 void World::checkTrunkRequirement() const {
