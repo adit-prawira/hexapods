@@ -56,9 +56,9 @@ public:
 
   bool isActuationEnabled() const;
 
-  // Control writes intent by targeting actuator name
-  // this will throw exception if actuator name does not exist
-  void setActuatorTarget(const std::string& actuatorName, double target);
+  // Control writes intent by actuator id, resolved once at bind time
+  // Throws when the id is outside the model's actuator range
+  void setActuatorTarget(int actuatorId, double target);
 
   // Facts observation about what is physically true currently.
   // The HUD will display them

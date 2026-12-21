@@ -84,13 +84,12 @@ void World::disabledActuation() { model_->opt.disableflags |= mjDSBL_ACTUATION; 
 
 bool World::isActuationEnabled() const { return (model_->opt.disableflags & mjDSBL_ACTUATION) == 0; }
 
-void World::setActuatorTarget(const std::string& actuatorName, double target) {
-  const int actuator = mj_name2id(model_, mjOBJ_ACTUATOR, actuatorName.c_str());
-  bool isFound = actuator >= 0;
-  if (!isFound)
-    throw std::runtime_error("no actuator named '" + actuatorName + "' in model");
+void World::setActuatorTarget(int actuatorId, double target) {
+  const bool isWithinActuatorRange = actuatorId >= 0 && actuatorId < model_->nu;
+  if (!isWithinActuatorRange)
+    throw std::runtime_error("actuator id is out of range: " + std::to_string(actuatorId));
 
-  data_->ctrl[actuator] = target;
+  data_->ctrl[actuatorId] = target;
 }
 
 double World::maxJointTrackingError() const {

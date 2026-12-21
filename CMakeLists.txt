@@ -36,6 +36,7 @@ FetchContent_MakeAvailable(imgui)
 add_executable(hexapods
   src/main.cpp
   src/control/control.cpp
+  src/control/leg_model.cpp
   src/world/world.cpp
   src/world/terrain.cpp
   src/session/clock.cpp

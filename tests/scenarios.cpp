@@ -1775,6 +1775,63 @@ void renameRootLegInModel(const std::filesystem::path& modelPath) {
   output << invalidModelContents;
 }
 
+void renamePositionActuatorInModel(const std::filesystem::path& modelPath, const std::string& actuatorName) {
+  std::ifstream input(modelPath);
+  if (!input)
+    throw std::runtime_error("terrain-switch rollback fixture cannot read included XML");
+
+  const std::string modelContents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  input.close();
+
+  const std::string actuatorDeclaration = "<position name=\"" + actuatorName + "\"";
+  const size_t actuatorPosition = modelContents.find(actuatorDeclaration);
+  if (actuatorPosition == std::string::npos)
+    throw std::runtime_error("terrain-switch rollback fixture cannot find actuator '" + actuatorName + "'");
+
+  const std::string replacementDeclaration = "<position name=\"missing_" + actuatorName + "\"";
+  std::string invalidModelContents = modelContents;
+  invalidModelContents.replace(actuatorPosition, actuatorDeclaration.size(), replacementDeclaration);
+  std::ofstream output(modelPath, std::ios::trunc);
+  if (!output)
+    throw std::runtime_error("terrain-switch rollback fixture cannot rewrite included XML");
+  output << invalidModelContents;
+}
+
+// Given loadable scenes whose coxa or femur actuator was renamed away from the
+// leg%d_<joint> contract, then each selection is rejected before changing the
+// active model, dynamics, or epoch.
+bool scenarioTerrainSwitchRollbackActuator(const std::string& /*modelPath*/, uint64_t /*seed*/) {
+  TerrainSwitchFixture session("models/hexapod.xml");
+  advanceTerrainSession(session, 25);
+  const uint64_t previousStepIndex = session.world.stepIndex();
+  const uint64_t previousStateHash = verification::hashState(session.world.model(), session.world.data());
+
+  constexpr std::array<const char*, 2> renamedActuators{"leg0_coxa", "leg0_femur"};
+  for (const char* actuatorName : renamedActuators) {
+    FingerprintFixture invalidModel("terrain-switch-rollback-actuator");
+    renamePositionActuatorInModel(invalidModel.includedXml(), actuatorName);
+
+    bool rejectedInvalidModel = false;
+    try {
+      session.terrainSwitch.select(invalidModel.modelPath());
+    } catch (const std::runtime_error&) {
+      rejectedInvalidModel = true;
+    }
+    if (!rejectedInvalidModel) {
+      std::printf("terrain-switch-rollback-actuator: FAIL - model with renamed actuator '%s' was accepted\n", actuatorName);
+      return false;
+    }
+  }
+
+  const bool activeEpochPreserved = session.world.stepIndex() == previousStepIndex && session.world.terrain().modelPath() == "models/hexapod.xml" &&
+                                    verification::hashState(session.world.model(), session.world.data()) == previousStateHash;
+  const bool passed = activeEpochPreserved;
+  std::printf("terrain-switch-rollback-actuator: given loadable models missing the leg0 coxa or femur actuator, then both selections are rejected and the active "
+              "epoch is preserved: %s\n",
+              passed ? "PASS" : "FAIL");
+  return passed;
+}
+
 // Given a loadable scene missing a required leg, then selection is rejected
 // before changing the active model, dynamics, or epoch.
 bool scenarioTerrainSwitchRollback(const std::string& /*modelPath*/, uint64_t /*seed*/) {
@@ -3043,6 +3100,7 @@ const bool registered = [] {
   verification::registerScenario("terrain-switch", &scenarioTerrainSwitch);
   verification::registerScenario("terrain-switch-no-op", &scenarioTerrainSwitchNoOp);
   verification::registerScenario("terrain-switch-rollback", &scenarioTerrainSwitchRollback);
+  verification::registerScenario("terrain-switch-rollback-actuator", &scenarioTerrainSwitchRollbackActuator);
   verification::registerScenario("terrain-switch-journal", &scenarioTerrainSwitchJournal);
   verification::registerScenario("journal-event-types", &scenarioJournalEventTypes);
   verification::registerScenario("contact-observations", &scenarioContactObservations);
