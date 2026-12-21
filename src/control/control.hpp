@@ -1,24 +1,11 @@
 #pragma once
+#include "control/gait_engine.hpp"
 #include "control/leg_ik.hpp"
 #include "control/leg_model.hpp"
 #include "world/morphology.hpp"
 #include "world/world.hpp"
 #include <array>
 #include <optional>
-
-struct GaitParameters {
-  enum class Gait { Tripod, Ripple, Wave };
-
-  double frequency = 1.5;        // gait cycles per second
-  double stride = 0.10;          // foot sweep per cycle, meters
-  double stanceHeight = 0.16;    // trunk height while walking, meters
-  double speed = 1.0;            // frequency multiplier; 1.0 = nominal
-  double turnRate = 0.0;         // rad/s
-  double forward = 0.0;          // manual drive, +1 forward, -1 backward (this will be ignored when automatic is on)
-  double lateral = 0.0;          // manual drive, +1 left, -1 right (this will be ignored when automatic is on)
-  Gait gait = Gait::Tripod;      // Ripple/Wave back to Tripod
-  double levelingStrength = 1.0; // normalized pitch correction; 0.0 will disable levelling
-};
 
 struct HorizontalPosition {
   double x = 0.0;
@@ -118,19 +105,13 @@ private:
   HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
   LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;
 
-  void adoptNewGait();
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
 
   void applyDanceKeyframe();
   void advanceDance();
 
   double calculateSmoothstepBlendFraction(const double& timeFraction) const;
-  double calculatePhaseAdvancePerStep() const;
   double calculateLeveledHeightScale(int legId, double stanceHeight) const;
-  double calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const;
-  double calculateFemurTargetAngle(const double& heightScale) const;
-  double calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const;
-  double calculateCommandedStride(int legId) const;
   double calculateLeveledHeighCorrection(int legId) const;
 
   void beginPoseTransition(Pose destination);
@@ -141,13 +122,11 @@ private:
 
   World& world_;
   LegModel legModel_;
+  GaitEngine gaitEngine_;
   GaitParameters parameters_;
   DriveMode driveMode_ = DriveMode::Automatic;
 
   bool isWalking_ = false;
-  double gaitPhase_ = 0.0;
-
-  GaitParameters::Gait activeGait_ = GaitParameters::Gait::Tripod;
 
   bool pendingSit_ = false;
   bool isSitting_ = false;
