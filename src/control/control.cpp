@@ -17,7 +17,7 @@ void Control::holdStandPose() {
 
 void Control::startWalking() {
   poseMachine_.startWalking();
-  gaitEngine_.start(parameters_.gait);
+  gaitEngine_.start(command_.gait);
   stanceController_.clearAnchors();
 }
 
@@ -35,14 +35,15 @@ void Control::startDance() {
   if (!poseMachine_.isWalking() || !isAutomatic() || poseMachine_.isSitCommanded() || isDancing())
     return;
 
-  dance_.emplace(parameters_);
+  dance_.emplace(parameters_, command_);
 }
 
 void Control::stopDance() {
   if (!isDancing())
     return;
 
-  parameters_ = dance_->savedParameters();
+  parameters_ = dance_->savedTunables();
+  command_ = dance_->savedCommand();
   dance_.reset();
 }
 
@@ -54,24 +55,25 @@ void Control::useAutomaticDriveMode() {
   stopDance();
 
   driveMode_ = DriveMode::Automatic;
-  parameters_.forward = 0.0;
-  parameters_.lateral = 0.0;
-  parameters_.turnRate = 0.0;
+  command_.forward = 0.0;
+  command_.lateral = 0.0;
+  command_.turnRate = 0.0;
 }
 
 void Control::useManualDriveMode() {
   stopDance();
 
   driveMode_ = DriveMode::Manual;
-  parameters_.forward = 0.0;
-  parameters_.lateral = 0.0;
-  parameters_.turnRate = 0.0;
+  command_.forward = 0.0;
+  command_.lateral = 0.0;
+  command_.turnRate = 0.0;
 }
 
 void Control::resetGaitParameters() {
   if (isDancing())
     dance_.reset();
   parameters_ = GaitParameters{};
+  command_ = DriveCommand{};
 }
 
 void Control::resetForNewModel() {
@@ -98,14 +100,17 @@ void Control::update() {
   if (!poseMachine_.isWalking())
     return;
 
-  if (isDancing())
-    parameters_ = dance_->keyframeParameters(parameters_);
+  if (isDancing()) {
+    const Dance::Choreography choreography = dance_->keyframe(parameters_);
+    parameters_ = choreography.tunables;
+    command_ = choreography.command;
+  }
 
   std::array<double, kLegCount> heightScales;
   for (int legId = 0; legId < kLegCount; ++legId)
     heightScales[legId] = stanceController_.leveledHeightScale(legId, parameters_.stanceHeight, parameters_.levelingStrength);
 
-  const GaitEngine::StepResult gaitStep = gaitEngine_.advance(world_.timestep(), parameters_, isManual(), legModel_, heightScales);
+  const GaitEngine::StepResult gaitStep = gaitEngine_.advance(world_.timestep(), parameters_, command_, isManual(), legModel_, heightScales);
 
   for (int legId = 0; legId < kLegCount; ++legId) {
     const GaitEngine::LegTrajectory& trajectory = gaitStep.legs[legId];

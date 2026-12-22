@@ -34,7 +34,7 @@ private:
   void handleActuatorCommand();
   void handleTeleopKeys();
 
-  void commandGait(GaitParameters::Gait gait);
+  void commandGait(DriveCommand::Gait gait);
   void switchPose();
 
   void updatePerturbation();

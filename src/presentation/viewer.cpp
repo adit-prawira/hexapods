@@ -20,13 +20,13 @@
 namespace {
 void onGlfwError(int code, const char* description) { std::fprintf(stderr, "glfw error %d: %s\n", code, description); }
 
-const char* gaitToken(GaitParameters::Gait gait) {
+const char* gaitToken(DriveCommand::Gait gait) {
   switch (gait) {
-  case GaitParameters::Gait::Tripod:
+  case DriveCommand::Gait::Tripod:
     return "tripod";
-  case GaitParameters::Gait::Ripple:
+  case DriveCommand::Gait::Ripple:
     return "ripple";
-  case GaitParameters::Gait::Wave:
+  case DriveCommand::Gait::Wave:
     return "wave";
   }
   return "tripod";
@@ -141,8 +141,8 @@ void Viewer::handleResetCommand() {
 void Viewer::handleSwitchGaitCommand() {
   if (keyboard_.justPressed(GLFW_KEY_G)) {
     control_.stopDance();
-    GaitParameters& parameters = control_.gaitParameters();
-    commandGait(static_cast<GaitParameters::Gait>((static_cast<int>(parameters.gait) + 1) % 3));
+    DriveCommand& command = control_.driveCommand();
+    commandGait(static_cast<DriveCommand::Gait>((static_cast<int>(command.gait) + 1) % 3));
   }
 }
 
@@ -218,15 +218,15 @@ void Viewer::handleTeleopKeys() {
 }
 
 void Viewer::applyTeleopCommands() {
-  GaitParameters& parameters = control_.gaitParameters();
-  parameters.forward = (keyboard_.isDown(GLFW_KEY_W) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_S) ? 1.0 : 0.0);
-  parameters.lateral = (keyboard_.isDown(GLFW_KEY_A) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_D) ? 1.0 : 0.0);
-  parameters.turnRate = (keyboard_.isDown(GLFW_KEY_E) ? kTeleopTurnRate : 0.0) - (keyboard_.isDown(GLFW_KEY_Q) ? kTeleopTurnRate : 0.0);
+  DriveCommand& command = control_.driveCommand();
+  command.forward = (keyboard_.isDown(GLFW_KEY_W) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_S) ? 1.0 : 0.0);
+  command.lateral = (keyboard_.isDown(GLFW_KEY_A) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_D) ? 1.0 : 0.0);
+  command.turnRate = (keyboard_.isDown(GLFW_KEY_E) ? kTeleopTurnRate : 0.0) - (keyboard_.isDown(GLFW_KEY_Q) ? kTeleopTurnRate : 0.0);
 }
 
-void Viewer::commandGait(GaitParameters::Gait gait) {
+void Viewer::commandGait(DriveCommand::Gait gait) {
   control_.stopDance();
-  control_.gaitParameters().gait = gait;
+  control_.driveCommand().gait = gait;
   journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(gait)});
 }
 
@@ -478,7 +478,7 @@ void Viewer::drawParametersSliders() {
   if (isManual)
     ImGui::BeginDisabled();
 
-  slider("Turn Rate", "turnRate", parameters.turnRate, -1.5f, 1.5f, "%.2f rad/s");
+  slider("Turn Rate", "turnRate", control_.driveCommand().turnRate, -1.5f, 1.5f, "%.2f rad/s");
 
   if (isManual)
     ImGui::EndDisabled();
@@ -487,9 +487,9 @@ void Viewer::drawParametersSliders() {
 }
 
 void Viewer::drawGaitSelector() {
-  GaitParameters& parameters = control_.gaitParameters();
-  const auto gaitButton = [&](const char* label, GaitParameters::Gait gait) {
-    const bool isActive = parameters.gait == gait;
+  DriveCommand& command = control_.driveCommand();
+  const auto gaitButton = [&](const char* label, DriveCommand::Gait gait) {
+    const bool isActive = command.gait == gait;
     if (isActive)
       ImGui::BeginDisabled();
     if (ImGui::Button(label)) {
@@ -500,13 +500,13 @@ void Viewer::drawGaitSelector() {
       ImGui::EndDisabled();
   };
 
-  gaitButton("Tripod", GaitParameters::Gait::Tripod);
+  gaitButton("Tripod", DriveCommand::Gait::Tripod);
   ImGui::SameLine();
 
-  gaitButton("Ripple", GaitParameters::Gait::Ripple);
+  gaitButton("Ripple", DriveCommand::Gait::Ripple);
   ImGui::SameLine();
 
-  gaitButton("Wave", GaitParameters::Gait::Wave);
+  gaitButton("Wave", DriveCommand::Gait::Wave);
 }
 
 void Viewer::drawPoseButtons() {

@@ -5,39 +5,40 @@
 namespace {
 struct DanceKeyframe {
   double phase;
-  GaitParameters parameters;
+  GaitParameters tunables;
+  DriveCommand command;
 };
 
 constexpr DanceKeyframe kDanceKeyframes[] = {
-    {0.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0, .turnRate = 0.0, .gait = GaitParameters::Gait::Tripod}},
-    {2.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.10, .speed = 1.0, .turnRate = 0.0, .gait = GaitParameters::Gait::Tripod}},
-    {4.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.17, .speed = 1.0, .turnRate = 0.0, .gait = GaitParameters::Gait::Tripod}},
-    {6.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = 1.0, .gait = GaitParameters::Gait::Ripple}},
-    {10.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = 1.0, .gait = GaitParameters::Gait::Ripple}},
-    {12.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = -1.0, .gait = GaitParameters::Gait::Wave}},
-    {16.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0, .turnRate = -1.0, .gait = GaitParameters::Gait::Wave}},
-    {18.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0, .turnRate = 1.5, .gait = GaitParameters::Gait::Tripod}},
-    {21.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0, .turnRate = -1.5, .gait = GaitParameters::Gait::Tripod}},
-    {24.0, {.frequency = 2.0, .stride = 0.12, .stanceHeight = 0.16, .speed = 1.25, .turnRate = 0.0, .gait = GaitParameters::Gait::Ripple}},
-    {30.0, {.frequency = 2.0, .stride = 0.12, .stanceHeight = 0.16, .speed = 1.25, .turnRate = 0.0, .gait = GaitParameters::Gait::Ripple}},
-    {32.0, {.frequency = 1.0, .stride = 0.02, .stanceHeight = 0.12, .speed = 0.75, .turnRate = 0.5, .gait = GaitParameters::Gait::Wave}},
-    {36.0, {.frequency = 1.0, .stride = 0.0, .stanceHeight = 0.16, .speed = 0.75, .turnRate = 0.0, .gait = GaitParameters::Gait::Wave}},
+    {0.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0}, {.turnRate = 0.0, .gait = DriveCommand::Gait::Tripod}},
+    {2.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.10, .speed = 1.0}, {.turnRate = 0.0, .gait = DriveCommand::Gait::Tripod}},
+    {4.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.17, .speed = 1.0}, {.turnRate = 0.0, .gait = DriveCommand::Gait::Tripod}},
+    {6.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0}, {.turnRate = 1.0, .gait = DriveCommand::Gait::Ripple}},
+    {10.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0}, {.turnRate = 1.0, .gait = DriveCommand::Gait::Ripple}},
+    {12.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0}, {.turnRate = -1.0, .gait = DriveCommand::Gait::Wave}},
+    {16.0, {.frequency = 1.5, .stride = 0.02, .stanceHeight = 0.14, .speed = 1.0}, {.turnRate = -1.0, .gait = DriveCommand::Gait::Wave}},
+    {18.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0}, {.turnRate = 1.5, .gait = DriveCommand::Gait::Tripod}},
+    {21.0, {.frequency = 1.5, .stride = 0.0, .stanceHeight = 0.16, .speed = 1.0}, {.turnRate = -1.5, .gait = DriveCommand::Gait::Tripod}},
+    {24.0, {.frequency = 2.0, .stride = 0.12, .stanceHeight = 0.16, .speed = 1.25}, {.turnRate = 0.0, .gait = DriveCommand::Gait::Ripple}},
+    {30.0, {.frequency = 2.0, .stride = 0.12, .stanceHeight = 0.16, .speed = 1.25}, {.turnRate = 0.0, .gait = DriveCommand::Gait::Ripple}},
+    {32.0, {.frequency = 1.0, .stride = 0.02, .stanceHeight = 0.12, .speed = 0.75}, {.turnRate = 0.5, .gait = DriveCommand::Gait::Wave}},
+    {36.0, {.frequency = 1.0, .stride = 0.0, .stanceHeight = 0.16, .speed = 0.75}, {.turnRate = 0.0, .gait = DriveCommand::Gait::Wave}},
 };
 
 constexpr int kMinimumDanceSteps = 10000;
 } // namespace
 
-Dance::Dance(const GaitParameters& savedParameters) : savedParameters_(savedParameters) {}
+Dance::Dance(const GaitParameters& savedTunables, const DriveCommand& savedCommand) : savedTunables_(savedTunables), savedCommand_(savedCommand) {}
 
-GaitParameters Dance::keyframeParameters(const GaitParameters& current) const {
-  const double levelingStrength = current.levelingStrength;
+Dance::Choreography Dance::keyframe(const GaitParameters& currentTunables) const {
+  const double levelingStrength = currentTunables.levelingStrength;
   const DanceKeyframe& finalKeyDanceFrame = kDanceKeyframes[std::size(kDanceKeyframes) - 1];
 
   const bool hasReachedFinalPhase = phase_ >= finalKeyDanceFrame.phase;
   if (hasReachedFinalPhase) {
-    GaitParameters parameters = finalKeyDanceFrame.parameters;
-    parameters.levelingStrength = levelingStrength;
-    return parameters;
+    Choreography choreography{finalKeyDanceFrame.tunables, finalKeyDanceFrame.command};
+    choreography.tunables.levelingStrength = levelingStrength;
+    return choreography;
   }
 
   int keyFrameIndex = 0;
@@ -50,14 +51,14 @@ GaitParameters Dance::keyframeParameters(const GaitParameters& current) const {
   const double blendFraction = smoothstepBlendFraction(timeFraction);
   const auto interpolate = [&](double startValue, double endValue) { return startValue + (endValue - startValue) * blendFraction; };
 
-  GaitParameters parameters = start.parameters;
-  parameters.levelingStrength = levelingStrength;
-  parameters.frequency = interpolate(start.parameters.frequency, end.parameters.frequency);
-  parameters.stride = interpolate(start.parameters.stride, end.parameters.stride);
-  parameters.stanceHeight = interpolate(start.parameters.stanceHeight, end.parameters.stanceHeight);
-  parameters.speed = interpolate(start.parameters.speed, end.parameters.speed);
-  parameters.turnRate = interpolate(start.parameters.turnRate, end.parameters.turnRate);
-  return parameters;
+  Choreography choreography{start.tunables, start.command};
+  choreography.tunables.levelingStrength = levelingStrength;
+  choreography.tunables.frequency = interpolate(start.tunables.frequency, end.tunables.frequency);
+  choreography.tunables.stride = interpolate(start.tunables.stride, end.tunables.stride);
+  choreography.tunables.stanceHeight = interpolate(start.tunables.stanceHeight, end.tunables.stanceHeight);
+  choreography.tunables.speed = interpolate(start.tunables.speed, end.tunables.speed);
+  choreography.command.turnRate = interpolate(start.command.turnRate, end.command.turnRate);
+  return choreography;
 }
 
 bool Dance::advance(double phaseAdvance) {
