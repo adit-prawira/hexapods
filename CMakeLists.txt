@@ -46,6 +46,7 @@ add_executable(hexapods
   src/world/terrain.cpp
   src/session/clock.cpp
   src/session/terrain_switch.cpp
+  src/events/command_interpreter.cpp
   src/events/journal.cpp
   src/presentation/viewer.cpp
   src/presentation/keyboard.cpp

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "control/control.hpp"
+#include "events/command_interpreter.hpp"
 #include "events/input_event.hpp"
 #include "events/journal.hpp"
 #include "session/terrain_switch.hpp"
@@ -27,126 +28,6 @@
 #include "world/world.hpp"
 
 namespace {
-
-// The teleop interpreter shared by the gates: it turns journaled Key and
-// DriveMode events into the same commands the viewer produces. Key payloads
-// are "<key> press"/"<key> release" and DriveMode payloads are "manual"/
-// "automatic" — the exact tokens the viewer journals. Q turns left (negative
-// turnRate), E turns right; a mode switch clears the held set because the
-// viewer re-edges held keys as fresh presses on every switch.
-struct TeleopHeldKeys {
-  bool forward = false;
-  bool backward = false;
-  bool left = false;
-  bool right = false;
-  bool turnLeft = false;
-  bool turnRight = false;
-};
-
-constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held, the viewer's command
-
-void recomputeTeleopCommands(Control& control, const TeleopHeldKeys& heldKeys) {
-  DriveCommand& command = control.driveCommand();
-  command.forward = (heldKeys.forward ? 1.0 : 0.0) - (heldKeys.backward ? 1.0 : 0.0);
-  command.lateral = (heldKeys.left ? 1.0 : 0.0) - (heldKeys.right ? 1.0 : 0.0);
-  command.turnRate = (heldKeys.turnRight ? kTeleopTurnRate : 0.0) - (heldKeys.turnLeft ? kTeleopTurnRate : 0.0);
-}
-
-void applyTeleopEvent(Control& control, TeleopHeldKeys& heldKeys, const InputEvent& event) {
-  if (event.type == InputEvent::Type::DriveMode) {
-    if (event.payload == "manual")
-      control.useManualDriveMode();
-    else if (event.payload == "automatic")
-      control.useAutomaticDriveMode();
-    heldKeys = TeleopHeldKeys{};
-    return;
-  }
-  if (event.type != InputEvent::Type::Key)
-    return;
-
-  std::istringstream payload(event.payload);
-  std::string key;
-  std::string action;
-  payload >> key >> action;
-  if (action != "press" && action != "release")
-    return;
-
-  const bool isPress = action == "press";
-  if (key == "w")
-    heldKeys.forward = isPress;
-  else if (key == "s")
-    heldKeys.backward = isPress;
-  else if (key == "a")
-    heldKeys.left = isPress;
-  else if (key == "d")
-    heldKeys.right = isPress;
-  else if (key == "q")
-    heldKeys.turnLeft = isPress;
-  else if (key == "e")
-    heldKeys.turnRight = isPress;
-
-  if (control.isManual())
-    recomputeTeleopCommands(control, heldKeys);
-}
-
-void applyDanceEvent(Control& control, const InputEvent& event) {
-  if (event.type != InputEvent::Type::Dance)
-    return;
-  if (event.payload == "start")
-    control.startDance();
-  else if (event.payload == "stop")
-    control.stopDance();
-}
-
-void applySliderEvent(Control& control, const InputEvent& event) {
-  if (event.type != InputEvent::Type::Slider)
-    return;
-
-  control.stopDance();
-  GaitParameters& parameters = control.gaitParameters();
-  const auto separator = event.payload.find(' ');
-  const std::string key = event.payload.substr(0, separator);
-  const double value = std::stod(event.payload.substr(separator + 1));
-  if (key == "frequency")
-    parameters.frequency = value;
-  else if (key == "stride")
-    parameters.stride = value;
-  else if (key == "stanceHeight")
-    parameters.stanceHeight = value;
-  else if (key == "turnRate")
-    control.driveCommand().turnRate = value;
-  else if (key == "speed")
-    parameters.speed = value;
-  else if (key == "levelingStrength")
-    parameters.levelingStrength = value;
-}
-
-std::string perturbationPayload(const char* action, int bodyId, const mjtNum localPosition[kSpatialDimensions], mjtNum localMass,
-                                const mjtNum referencePosition[kSpatialDimensions]) {
-  std::ostringstream payload;
-  payload << std::setprecision(std::numeric_limits<mjtNum>::max_digits10) << action << ' ' << bodyId;
-  for (int axis = 0; axis < kSpatialDimensions; ++axis)
-    payload << ' ' << localPosition[axis];
-  payload << ' ' << localMass;
-  for (int axis = 0; axis < kSpatialDimensions; ++axis)
-    payload << ' ' << referencePosition[axis];
-  return payload.str();
-}
-
-void applyPerturbationEvent(mjvPerturb& perturbation, const InputEvent& event) {
-  if (event.type != InputEvent::Type::Perturb)
-    return;
-
-  std::istringstream payload(event.payload);
-  std::string action;
-  payload >> action >> perturbation.select;
-  for (int axis = 0; axis < kSpatialDimensions; ++axis)
-    payload >> perturbation.localpos[axis];
-  payload >> perturbation.localmass;
-  for (int axis = 0; axis < kSpatialDimensions; ++axis)
-    payload >> perturbation.refselpos[axis];
-  perturbation.active = action == "stop" ? 0 : mjPERT_TRANSLATE;
-}
 
 // Given the dev scene and 500 steps of gravity, then drop_box falls from its
 // 1.2 m start to below 0.3 m. The threshold comes from physics first
@@ -205,9 +86,9 @@ bool scenarioPerturb(const std::string& modelPath, uint64_t /*seed*/) {
       initialReferencePosition[2] + 0.50,
   };
   const std::vector<InputEvent> perturbationSession{
-      {0, InputEvent::Type::Perturb, perturbationPayload("start", dropBoxBody, localPosition, localMass, initialReferencePosition)},
-      {100, InputEvent::Type::Perturb, perturbationPayload("move", dropBoxBody, localPosition, localMass, raisedReferencePosition)},
-      {400, InputEvent::Type::Perturb, perturbationPayload("stop", dropBoxBody, localPosition, localMass, raisedReferencePosition)},
+      {0, InputEvent::Type::Perturb, CommandInterpreter::perturbationPayload("start", dropBoxBody, localPosition, localMass, initialReferencePosition)},
+      {100, InputEvent::Type::Perturb, CommandInterpreter::perturbationPayload("move", dropBoxBody, localPosition, localMass, raisedReferencePosition)},
+      {400, InputEvent::Type::Perturb, CommandInterpreter::perturbationPayload("stop", dropBoxBody, localPosition, localMass, raisedReferencePosition)},
   };
 
   mjvPerturb firstPerturbation{};
@@ -221,8 +102,8 @@ bool scenarioPerturb(const std::string& modelPath, uint64_t /*seed*/) {
     for (const InputEvent& event : perturbationSession) {
       if (event.stepIndex != static_cast<uint64_t>(step))
         continue;
-      applyPerturbationEvent(firstPerturbation, event);
-      applyPerturbationEvent(secondPerturbation, event);
+      CommandInterpreter::applyPerturbation(firstPerturbation, event);
+      CommandInterpreter::applyPerturbation(secondPerturbation, event);
     }
 
     firstWorld.applyPertubationForce(firstPerturbation);
@@ -488,50 +369,20 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
 
   // Apply the session at the effect-step: when stepIndex() == stamp, before
   // the update() that consumes it — the same convention the viewer stamps by.
-  // Held-key state is per-world: each world interprets its own key stream.
-  TeleopHeldKeys firstHeldKeys;
-  TeleopHeldKeys secondHeldKeys;
-  const auto applySession = [&](Control& control, TeleopHeldKeys& heldKeys, int step) {
+  // Interpreter state is per-world: each world interprets its own key stream.
+  CommandInterpreter firstInterpreter(firstControl);
+  CommandInterpreter secondInterpreter(secondControl);
+  const auto applySession = [&](CommandInterpreter& interpreter, int step) {
     for (const InputEvent& event : sliderSession) {
       if (event.stepIndex != static_cast<uint64_t>(step))
         continue;
-      if (event.type == InputEvent::Type::Dance) {
-        applyDanceEvent(control, event);
-        continue;
-      }
-      if (event.type == InputEvent::Type::Gait) {
-        control.stopDance();
-        DriveCommand& command = control.driveCommand();
-        if (event.payload == "tripod")
-          command.gait = DriveCommand::Gait::Tripod;
-        else if (event.payload == "ripple")
-          command.gait = DriveCommand::Gait::Ripple;
-        else if (event.payload == "wave")
-          command.gait = DriveCommand::Gait::Wave;
-        continue;
-      }
-      // Pose payloads are bare tokens like Gait — branch before the
-      // "key value" parse, which would find no space.
-      if (event.type == InputEvent::Type::Pose) {
-        if (event.payload == "sit")
-          control.sit();
-        else if (event.payload == "stand")
-          control.stand();
-        continue;
-      }
-      // Key and DriveMode payloads are space-less tokens too — interpret
-      // them with the shared teleop interpreter before the "key value" parse.
-      if (event.type == InputEvent::Type::Key || event.type == InputEvent::Type::DriveMode) {
-        applyTeleopEvent(control, heldKeys, event);
-        continue;
-      }
-      applySliderEvent(control, event);
+      interpreter.apply(event);
     }
   };
 
   for (int step = 0; step < stepCount; ++step) {
-    applySession(firstControl, firstHeldKeys, step);
-    applySession(secondControl, secondHeldKeys, step);
+    applySession(firstInterpreter, step);
+    applySession(secondInterpreter, step);
     firstControl.update();
     secondControl.update();
     baselineControl.update();
@@ -601,17 +452,12 @@ bool scenarioGaitSwitch(const std::string& modelPath, uint64_t /*seed*/) {
   // Apply each event at its effect-stamp, before the update() that consumes
   // it — the same convention the viewer stamps by. Stamps are absolute world
   // steps: walk starts at step 2000, switches land 2 s apart.
+  CommandInterpreter interpreter(control);
   const auto applySession = [&](uint64_t stepIndex) {
     for (const InputEvent& event : gaitSession) {
       if (event.stepIndex != stepIndex)
         continue;
-      DriveCommand& command = control.driveCommand();
-      if (event.payload == "tripod")
-        command.gait = DriveCommand::Gait::Tripod;
-      else if (event.payload == "ripple")
-        command.gait = DriveCommand::Gait::Ripple;
-      else if (event.payload == "wave")
-        command.gait = DriveCommand::Gait::Wave;
+      interpreter.apply(event);
     }
   };
 
@@ -757,13 +603,12 @@ bool scenarioSpeedRange(const std::string& modelPath, uint64_t /*seed*/) {
 
   // Apply each event at its effect-stamp, before the update() that consumes
   // it — the same convention the viewer stamps by.
+  CommandInterpreter interpreter(control);
   const auto applySession = [&](uint64_t stepIndex) {
     for (const InputEvent& event : speedSession) {
       if (event.stepIndex != stepIndex)
         continue;
-      const auto separator = event.payload.find(' ');
-      const double value = std::stod(event.payload.substr(separator + 1));
-      control.gaitParameters().speed = value;
+      interpreter.apply(event);
     }
   };
 
@@ -846,14 +691,12 @@ bool scenarioSitStand(const std::string& modelPath, uint64_t /*seed*/) {
   control.startWalking();
   baselineControl.startWalking();
 
+  CommandInterpreter interpreter(control);
   const auto applySession = [&](uint64_t stepIndex) {
     for (const InputEvent& event : poseSession) {
       if (event.stepIndex != stepIndex)
         continue;
-      if (event.payload == "sit")
-        control.sit();
-      else if (event.payload == "stand")
-        control.stand();
+      interpreter.apply(event);
     }
   };
 
@@ -991,19 +834,13 @@ bool scenarioSquareCourse(const std::string& modelPath, uint64_t /*seed*/) {
   const std::vector<uint64_t> boundarySteps{2100, 3200, 3950, 5050, 5800, 6900, 7650, 8750, 9500, 11000, 12700, 13550, 14500, 15900};
   std::map<uint64_t, CourseSnapshot> snapshots;
 
-  TeleopHeldKeys heldKeys;
-  TeleopHeldKeys baselineHeldKeys;
-  const auto applySession = [&](Control& sessionControl, TeleopHeldKeys& sessionHeldKeys, const std::vector<InputEvent>& session, uint64_t stepIndex) {
+  CommandInterpreter interpreter(control);
+  CommandInterpreter baselineInterpreter(baselineControl);
+  const auto applySession = [&](CommandInterpreter& sessionInterpreter, const std::vector<InputEvent>& session, uint64_t stepIndex) {
     for (const InputEvent& event : session) {
       if (event.stepIndex != stepIndex)
         continue;
-      if (event.type == InputEvent::Type::Key || event.type == InputEvent::Type::DriveMode) {
-        applyTeleopEvent(sessionControl, sessionHeldKeys, event);
-        continue;
-      }
-      const auto separator = event.payload.find(' ');
-      const double value = std::stod(event.payload.substr(separator + 1));
-      sessionControl.gaitParameters().speed = value;
+      sessionInterpreter.apply(event);
     }
   };
 
@@ -1037,8 +874,8 @@ bool scenarioSquareCourse(const std::string& modelPath, uint64_t /*seed*/) {
     if (std::find(boundarySteps.begin(), boundarySteps.end(), stepIndex) != boundarySteps.end())
       snapshots[stepIndex] = CourseSnapshot{trunkX(), trunkY(), accumulatedYaw};
 
-    applySession(control, heldKeys, courseSession, stepIndex);
-    applySession(baselineControl, baselineHeldKeys, baselineSession, stepIndex);
+    applySession(interpreter, courseSession, stepIndex);
+    applySession(baselineInterpreter, baselineSession, stepIndex);
     control.update();
     baselineControl.update();
     world.step();
@@ -1100,6 +937,9 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
   control.holdStandPose();
   replayControl.holdStandPose();
   baselineControl.holdStandPose();
+
+  CommandInterpreter controlInterpreter(control);
+  CommandInterpreter replayInterpreter(replayControl);
 
   constexpr int standUpSteps = 2000;
   for (int step = 0; step < standUpSteps; ++step) {
@@ -1164,8 +1004,8 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
   for (int step = 0; step < danceBudgetSteps; ++step) {
     const uint64_t stepIndex = world.stepIndex();
     if (stepIndex == danceStart.stepIndex) {
-      applyDanceEvent(control, danceStart);
-      applyDanceEvent(replayControl, danceStart);
+      controlInterpreter.apply(danceStart);
+      replayInterpreter.apply(danceStart);
     }
     if (control.isDancing())
       ++danceSteps;
@@ -1422,7 +1262,8 @@ bool commandedTargetsAreWithinModelLimits(const World& world) {
 LevelRampResult runLevelRampAttempt(const std::string& modelPath, double levelingStrength) {
   World world(modelPath);
   Control control(world);
-  applySliderEvent(control, {0, InputEvent::Type::Slider, "levelingStrength " + std::to_string(levelingStrength)});
+  CommandInterpreter interpreter(control);
+  interpreter.apply({0, InputEvent::Type::Slider, "levelingStrength " + std::to_string(levelingStrength)});
   control.holdStandPose();
 
   constexpr int standUpSteps = 2000;
@@ -1430,9 +1271,8 @@ LevelRampResult runLevelRampAttempt(const std::string& modelPath, double levelin
     world.step();
 
   control.startWalking();
-  TeleopHeldKeys heldKeys;
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w press"});
+  interpreter.apply({world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
+  interpreter.apply({world.stepIndex(), InputEvent::Type::Key, "w press"});
 
   LevelRampResult result;
   const auto advance = [&](int stepCount, bool measureSettledPitch) {
@@ -1449,7 +1289,7 @@ LevelRampResult runLevelRampAttempt(const std::string& modelPath, double levelin
   constexpr int approachSteps = 4000;
   advance(approachSteps, false);
 
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w release"});
+  interpreter.apply({world.stepIndex(), InputEvent::Type::Key, "w release"});
   control.holdStandPose();
 
   constexpr int settlingSteps = 2000;
@@ -2401,9 +2241,9 @@ struct WalkBaseline {
 WalkBaseline collectWalkBaseline(World& world, Control& control, int chatterSteps, bool exerciseSabotage) {
   WalkBaseline baseline;
   control.startWalking();
-  TeleopHeldKeys heldKeys;
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w press"});
+  CommandInterpreter interpreter(control);
+  interpreter.apply({world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
+  interpreter.apply({world.stepIndex(), InputEvent::Type::Key, "w press"});
 
   const mjModel& model = world.model();
   const double timestep = world.timestep();
@@ -2954,15 +2794,15 @@ struct StanceContactMetrics {
 StanceContactMetrics collectStanceContactMetrics(const std::string& modelPath, double levelingStrength) {
   World world(modelPath);
   Control control(world);
-  applySliderEvent(control, {0, InputEvent::Type::Slider, "levelingStrength " + std::to_string(levelingStrength)});
+  CommandInterpreter interpreter(control);
+  interpreter.apply({0, InputEvent::Type::Slider, "levelingStrength " + std::to_string(levelingStrength)});
   control.holdStandPose();
   constexpr int standUpSteps = 2000;
   for (int step = 0; step < standUpSteps; ++step)
     world.step();
   control.startWalking();
-  TeleopHeldKeys heldKeys;
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
-  applyTeleopEvent(control, heldKeys, {world.stepIndex(), InputEvent::Type::Key, "w press"});
+  interpreter.apply({world.stepIndex(), InputEvent::Type::DriveMode, "manual"});
+  interpreter.apply({world.stepIndex(), InputEvent::Type::Key, "w press"});
 
   const double timestep = world.timestep();
   const int chatterSteps = contactChatterSteps(world.model(), timestep);

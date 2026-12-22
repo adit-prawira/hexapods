@@ -11,28 +11,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
-#include <limits>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace {
 void onGlfwError(int code, const char* description) { std::fprintf(stderr, "glfw error %d: %s\n", code, description); }
 
-const char* gaitToken(DriveCommand::Gait gait) {
-  switch (gait) {
-  case DriveCommand::Gait::Tripod:
-    return "tripod";
-  case DriveCommand::Gait::Ripple:
-    return "ripple";
-  case DriveCommand::Gait::Wave:
-    return "wave";
-  }
-  return "tripod";
-}
-
-constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held
 constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY_R, GLFW_KEY_G, GLFW_KEY_O, GLFW_KEY_M, GLFW_KEY_W,
                                                         GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E, GLFW_KEY_T};
 constexpr std::initializer_list<int> kManeuverKeys = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E};
@@ -42,7 +27,7 @@ constexpr std::array<const char*, kTotalTerrainOptions> kTerrainPaths = {"models
 } // namespace
 
 Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control, TerrainSwitch& terrainSwitch)
-    : world_(world), clock_(clock), journal_(journal), control_(control), terrainSwitch_(terrainSwitch) {
+    : world_(world), clock_(clock), journal_(journal), control_(control), terrainSwitch_(terrainSwitch), interpreter_(control) {
   glfwSetErrorCallback(onGlfwError);
   if (!glfwInit())
     throw std::runtime_error("glfwInit failed");
@@ -165,23 +150,19 @@ void Viewer::handleDanceCommand() {
   if (!keyboard_.justPressed(GLFW_KEY_D))
     return;
 
-  if (control_.isDancing()) {
-    control_.stopDance();
-    journal_.append({world_.stepIndex(), InputEvent::Type::Dance, "stop"});
-    return;
-  }
-
-  control_.startDance();
-  if (control_.isDancing())
-    journal_.append({world_.stepIndex(), InputEvent::Type::Dance, "start"});
+  const bool wasDancing = control_.isDancing();
+  const InputEvent event{world_.stepIndex(), InputEvent::Type::Dance, wasDancing ? "stop" : "start"};
+  interpreter_.apply(event);
+  // A start can be rejected (manual mode, sitting); only journal it if the
+  // performance actually began. A stop always takes effect.
+  if (wasDancing || control_.isDancing())
+    journal_.append(event);
 }
 
 void Viewer::toggleDriveMode() {
-  if (control_.isAutomatic())
-    control_.useManualDriveMode();
-  else
-    control_.useAutomaticDriveMode();
-  journal_.append({world_.stepIndex(), InputEvent::Type::DriveMode, control_.driveMode().toString()});
+  const InputEvent event{world_.stepIndex(), InputEvent::Type::DriveMode, control_.isAutomatic() ? "manual" : "automatic"};
+  journal_.append(event);
+  interpreter_.apply(event);
 
   keyboard_.reset(kManeuverKeys);
 }
@@ -200,10 +181,15 @@ void Viewer::handleTeleopKeys() {
   const auto keyEdge = [&](int glfwKey, const char* token) {
     if (!control_.isManual())
       return;
+    const auto journalAndApply = [&](const char* action) {
+      const InputEvent event{world_.stepIndex(), InputEvent::Type::Key, std::string(token) + " " + action};
+      journal_.append(event);
+      interpreter_.apply(event);
+    };
     if (keyboard_.justPressed(glfwKey))
-      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + " press"});
+      journalAndApply("press");
     if (keyboard_.justReleased(glfwKey))
-      journal_.append({world_.stepIndex(), InputEvent::Type::Key, std::string(token) + " release"});
+      journalAndApply("release");
   };
 
   keyEdge(GLFW_KEY_W, "w");
@@ -212,32 +198,18 @@ void Viewer::handleTeleopKeys() {
   keyEdge(GLFW_KEY_D, "d");
   keyEdge(GLFW_KEY_Q, "q");
   keyEdge(GLFW_KEY_E, "e");
-
-  if (control_.isManual())
-    applyTeleopCommands();
-}
-
-void Viewer::applyTeleopCommands() {
-  DriveCommand& command = control_.driveCommand();
-  command.forward = (keyboard_.isDown(GLFW_KEY_W) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_S) ? 1.0 : 0.0);
-  command.lateral = (keyboard_.isDown(GLFW_KEY_A) ? 1.0 : 0.0) - (keyboard_.isDown(GLFW_KEY_D) ? 1.0 : 0.0);
-  command.turnRate = (keyboard_.isDown(GLFW_KEY_E) ? kTeleopTurnRate : 0.0) - (keyboard_.isDown(GLFW_KEY_Q) ? kTeleopTurnRate : 0.0);
 }
 
 void Viewer::commandGait(DriveCommand::Gait gait) {
-  control_.stopDance();
-  control_.driveCommand().gait = gait;
-  journal_.append({world_.stepIndex(), InputEvent::Type::Gait, gaitToken(gait)});
+  const InputEvent event{world_.stepIndex(), InputEvent::Type::Gait, CommandInterpreter::gaitToken(gait)};
+  journal_.append(event);
+  interpreter_.apply(event);
 }
 
 void Viewer::switchPose() {
-  if (control_.isSitCommanded()) {
-    control_.stand();
-    journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "stand"});
-  } else {
-    control_.sit();
-    journal_.append({world_.stepIndex(), InputEvent::Type::Pose, "sit"});
-  }
+  const InputEvent event{world_.stepIndex(), InputEvent::Type::Pose, control_.isSitCommanded() ? "stand" : "sit"};
+  journal_.append(event);
+  interpreter_.apply(event);
 }
 
 void Viewer::updatePerturbation() {
@@ -321,18 +293,8 @@ void Viewer::stopPerturbation() {
 }
 
 void Viewer::journalPerturbation(const char* action) {
-  std::ostringstream payload;
-  payload << std::setprecision(std::numeric_limits<mjtNum>::max_digits10) << action << ' ' << perturb_.select;
-
-  for (const mjtNum coordinate : perturb_.localpos)
-    payload << ' ' << coordinate;
-
-  payload << ' ' << perturb_.localmass;
-
-  for (const mjtNum coordinate : perturb_.refselpos)
-    payload << ' ' << coordinate;
-
-  journal_.append({world_.stepIndex(), InputEvent::Type::Perturb, payload.str()});
+  journal_.append(
+      {world_.stepIndex(), InputEvent::Type::Perturb, CommandInterpreter::perturbationPayload(action, perturb_.select, perturb_.localpos, perturb_.localmass, perturb_.refselpos)});
 }
 
 void Viewer::updateCamera() {
@@ -463,9 +425,9 @@ void Viewer::drawParametersSliders() {
   const auto slider = [&](const char* name, const char* key, double& parameter, float minimum, float maximum, const char* format) {
     float value = static_cast<float>(parameter);
     if (ImGui::SliderFloat(name, &value, minimum, maximum, format)) {
-      control_.stopDance();
-      parameter = value;
-      journal_.append({world_.stepIndex(), InputEvent::Type::Slider, std::string(key) + " " + std::to_string(value)});
+      const InputEvent event{world_.stepIndex(), InputEvent::Type::Slider, std::string(key) + " " + std::to_string(value)};
+      journal_.append(event);
+      interpreter_.apply(event);
     };
   };
   slider("Frequency", "frequency", parameters.frequency, 0.5f, 3.0f, "%.2f Hz");
