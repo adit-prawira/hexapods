@@ -51,19 +51,14 @@ constexpr double kSitTibia = 0.84;
 constexpr JointTarget kSitPose[]{{"coxa", kSitCoxa}, {"femur", kSitFemur}, {"tibia", kSitTibia}};
 constexpr double kPoseTransitionSeconds = 1.0;
 
-constexpr double kSwingLift = 0.6;           // lower-leg fold at mid-swing (radians)
 constexpr double kNominalStandHeight = 0.16; // trunk height of the stand pose
-
-constexpr double kGaitOffset[3][6] = {{0.0, 0.5, 0.0, 0.5, 0.0, 0.5}, {0.0, 1.0 / 3, 2.0 / 3, 2.0 / 3, 1.0 / 3, 0.0}, {0.0, 1.0 / 6, 2.0 / 6, 3.0 / 6, 4.0 / 6, 5.0 / 6}};
-
-constexpr double kGaitDuty[3] = {0.5, 2.0 / 3, 5.0 / 6};
 
 constexpr double kMaximumLevelingStrength = 2.0;
 constexpr double kLevelingHeightGain = 0.4;
 constexpr double kMaximumLevelingHeightCorrection = 0.06;
 } // namespace
 
-Control::Control(World& world) : world_(world), legModel_(world, kStandFemur, kStandTibia) {}
+Control::Control(World& world) : world_(world), legModel_(world, kStandFemur, kStandTibia), gaitEngine_(kStandFemur, kStandTibia) {}
 
 void Control::holdStandPose() {
   isWalking_ = false;
@@ -77,8 +72,7 @@ void Control::holdStandPose() {
 
 void Control::startWalking() {
   isWalking_ = true;
-  gaitPhase_ = 0.0;
-  activeGait_ = parameters_.gait;
+  gaitEngine_.start(parameters_.gait);
   pendingSit_ = false;
   isSitting_ = false;
   poseTransition_.reset();
@@ -187,44 +181,30 @@ void Control::update() {
   if (isDancing())
     applyDanceKeyframe();
 
-  // Gait phase is Control's own clock accumulated one step at time
-  // thus live frequency change bends the trajectory from where it is instead of teleporting it by (new frequency x elapsed time)
-  const double cycles = gaitPhase_;
-  const int gaitIndex = static_cast<int>(activeGait_);
-  const double dutyFactor = kGaitDuty[gaitIndex];
+  std::array<double, kLegCount> heightScales;
+  for (int legId = 0; legId < kLegCount; ++legId)
+    heightScales[legId] = calculateLeveledHeightScale(legId, parameters_.stanceHeight);
+
+  const GaitEngine::StepResult gaitStep = gaitEngine_.advance(world_.timestep(), parameters_, isManual(), legModel_, heightScales);
 
   for (int legId = 0; legId < kLegCount; ++legId) {
-    const double legPhase = std::fmod(cycles + kGaitOffset[gaitIndex][legId], 1.0);
-    const double heightScale = calculateLeveledHeightScale(legId, parameters_.stanceHeight);
-    const double coxaTargetAngle = calculateCoxaTargetAngle(legId, legPhase, dutyFactor);
-    const double femurTargetAngle = calculateFemurTargetAngle(heightScale);
-    const double tibiaTargetAngle = calculateTibiaTargetAngle(legPhase, heightScale, dutyFactor);
-
-    const bool legIsInStancePhase = legPhase < dutyFactor;
-    if (legIsInStancePhase) {
-      setTerrainAwareStanceTarget(legId, coxaTargetAngle, parameters_.stanceHeight);
+    const GaitEngine::LegTrajectory& trajectory = gaitStep.legs[legId];
+    if (trajectory.inStance) {
+      setTerrainAwareStanceTarget(legId, trajectory.coxa, parameters_.stanceHeight);
       continue;
     }
 
     stanceTargets_[legId].active = false;
-    setLegTargetAngles(legId, coxaTargetAngle, femurTargetAngle, tibiaTargetAngle);
+    setLegTargetAngles(legId, trajectory.coxa, trajectory.femur, trajectory.tibia);
   }
-
-  const double previousGaitPhase = gaitPhase_;
-  gaitPhase_ += calculatePhaseAdvancePerStep();
 
   if (isDancing())
     advanceDance();
 
-  const bool justFinishedFullGaitCycle = std::floor(gaitPhase_) > std::floor(previousGaitPhase);
-  const bool hasNewGaitToSwitch = parameters_.gait != activeGait_;
-  const bool shouldAdoptNewGait = justFinishedFullGaitCycle && hasNewGaitToSwitch;
+  if (gaitStep.adoptedNewGait)
+    clearStanceTargets();
 
-  if (shouldAdoptNewGait) {
-    adoptNewGait();
-  }
-
-  if (pendingSit_ && justFinishedFullGaitCycle) {
+  if (pendingSit_ && gaitStep.completedCycle) {
     beginPoseTransition(Pose::Sit);
   }
 }
@@ -257,7 +237,7 @@ void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceH
   const auto useFlatGroundStanceTarget = [&] {
     stanceTargets_[legId].active = false;
     const double heightScale = calculateLeveledHeightScale(legId, stanceHeight);
-    setLegTargetAngles(legId, coxa, calculateFemurTargetAngle(heightScale), kStandTibia * heightScale);
+    setLegTargetAngles(legId, coxa, kStandFemur * heightScale, kStandTibia * heightScale);
   };
 
   if (parameters_.levelingStrength == 0.0) {
@@ -384,18 +364,10 @@ void Control::captureCurrentTargets(std::array<double, kLegCount * kLegJointCoun
   }
 }
 
-void Control::adoptNewGait() {
-  activeGait_ = parameters_.gait;
-  gaitPhase_ = 0.0;
-  clearStanceTargets();
-}
-
 double Control::calculateSmoothstepBlendFraction(const double& timeFraction) const {
   // smoothstep polynomial ->  3t² − 2t³ = t²(3 − 2t)
   return timeFraction * timeFraction * (3.0 - 2.0 * timeFraction);
 }
-
-double Control::calculatePhaseAdvancePerStep() const { return world_.timestep() * parameters_.frequency * parameters_.speed; }
 
 double Control::calculateLeveledHeighCorrection(int legId) const {
   const double strength = std::clamp(parameters_.levelingStrength, 0.0, kMaximumLevelingStrength);
@@ -405,47 +377,6 @@ double Control::calculateLeveledHeighCorrection(int legId) const {
 }
 
 double Control::calculateLeveledHeightScale(int legId, double stanceHeight) const { return (stanceHeight + calculateLeveledHeighCorrection(legId)) / kNominalStandHeight; }
-
-double Control::calculateCoxaTargetAngle(int legId, const double& legPhase, const double& dutyFactor) const {
-  const LegBinding& binding = legModel_.leg(legId);
-  const double turnStride = binding.footReach * parameters_.turnRate / (parameters_.frequency * parameters_.speed);
-  const double commandedStride = calculateCommandedStride(legId);
-  const double effectiveStride = commandedStride + binding.sideSign * turnStride;
-  const double strideLimit = 2 * binding.footReach * std::sin(binding.coxaLimit);
-  const double peakCoxaAngleForStride = std::asin(std::clamp(effectiveStride, -strideLimit, strideLimit) / (2 * binding.footReach));
-  const double coxaSweep = binding.sweepSign * peakCoxaAngleForStride;
-
-  if (legPhase < dutyFactor) {
-    const double stanceProgress = legPhase / dutyFactor;
-    return coxaSweep * std::cos(std::numbers::pi * stanceProgress);
-  };
-  const double swingProgress = (legPhase - dutyFactor) / (1.0 - dutyFactor);
-  return -coxaSweep * std::cos(std::numbers::pi * swingProgress);
-}
-
-double Control::calculateCommandedStride(int legId) const {
-  if (isAutomatic())
-    return parameters_.stride;
-  double forward = parameters_.forward;
-  double lateral = parameters_.lateral;
-  const double commandLength = std::hypot(forward, lateral);
-  if (commandLength > 1.0) {
-    forward /= commandLength;
-    lateral /= commandLength;
-  }
-  return parameters_.stride * (forward + lateral * legModel_.leg(legId).lateralPush);
-}
-
-double Control::calculateFemurTargetAngle(const double& heightScale) const { return kStandFemur * heightScale; }
-
-double Control::calculateTibiaTargetAngle(const double& legPhase, const double& heightScale, const double& dutyFactor) const {
-  const double tibia = kStandTibia * heightScale;
-  if (legPhase < dutyFactor)
-    return tibia;
-
-  const double swingProgress = (legPhase - dutyFactor) / (1.0 - dutyFactor);
-  return tibia - kSwingLift * std::sin(std::numbers::pi * swingProgress);
-}
 
 void Control::setLegTargetAngles(int legId, double coxa, double femur, double tibia) {
   const std::array<double, kLegJointCount> requestedTargets{coxa, femur, tibia};
@@ -489,7 +420,7 @@ void Control::applyDanceKeyframe() {
 
 void Control::advanceDance() {
   Dance& dance = *dance_;
-  dance.phase += calculatePhaseAdvancePerStep();
+  dance.phase += GaitEngine::phaseAdvancePerStep(world_.timestep(), parameters_);
 
   ++dance.stepsElapsed;
 
