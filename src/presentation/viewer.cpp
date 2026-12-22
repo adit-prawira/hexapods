@@ -7,6 +7,7 @@
 #include "imgui_impl_opengl2.h"
 #include "mujoco/mujoco.h"
 #include "session/terrain_switch.hpp"
+#include "world/terrain_catalog.hpp"
 #include "world/world.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -21,9 +22,6 @@ void onGlfwError(int code, const char* description) { std::fprintf(stderr, "glfw
 constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY_R, GLFW_KEY_G, GLFW_KEY_O, GLFW_KEY_M, GLFW_KEY_W,
                                                         GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E, GLFW_KEY_T};
 constexpr std::initializer_list<int> kManeuverKeys = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E};
-constexpr int kTotalTerrainOptions = 3;
-constexpr std::array<const char*, kTotalTerrainOptions> kTerrainNames = {"Flat Ground", "Ramp", "Stairs"};
-constexpr std::array<const char*, kTotalTerrainOptions> kTerrainPaths = {"models/hexapod.xml", "models/ramp.xml", "models/staircase.xml"};
 } // namespace
 
 Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control, TerrainSwitch& terrainSwitch)
@@ -372,26 +370,18 @@ void Viewer::drawStatistics() {
 }
 
 void Viewer::drawTerrainPicker() {
-  int currentSelectedTerrainId = -1;
-  for (int terrainId = 0; terrainId < kTotalTerrainOptions; ++terrainId) {
-    const bool selectedTerrainMatches = world_.terrain().modelPath() == kTerrainPaths[terrainId];
-    if (!selectedTerrainMatches)
-      continue;
-    currentSelectedTerrainId = terrainId;
-  }
-
-  const char* currentLabel = currentSelectedTerrainId >= 0 ? kTerrainNames[currentSelectedTerrainId] : "Custom";
+  const char* currentLabel = terrain_catalog::nameForPath(world_.terrain().modelPath());
 
   if (!ImGui::BeginCombo("Terrain", currentLabel))
     return;
 
-  for (int terrainId = 0; terrainId < kTotalTerrainOptions; ++terrainId) {
-    const bool isSelected = currentSelectedTerrainId == terrainId;
-    if (!ImGui::Selectable(kTerrainNames[terrainId], isSelected) || isSelected)
+  for (const terrain_catalog::Scene& scene : terrain_catalog::kScenes) {
+    const bool isSelected = world_.terrain().modelPath() == scene.path;
+    if (!ImGui::Selectable(scene.name, isSelected) || isSelected)
       continue;
 
     try {
-      terrainSwitch_.select(kTerrainPaths[terrainId]);
+      terrainSwitch_.select(scene.path);
       refreshModelResources();
       keyboard_.reset(kManeuverKeys);
     } catch (const std::exception& error) {
