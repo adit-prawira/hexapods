@@ -50,15 +50,9 @@ constexpr double kSitFemur = -0.45;
 constexpr double kSitTibia = 0.84;
 constexpr JointTarget kSitPose[]{{"coxa", kSitCoxa}, {"femur", kSitFemur}, {"tibia", kSitTibia}};
 constexpr double kPoseTransitionSeconds = 1.0;
-
-constexpr double kNominalStandHeight = 0.16; // trunk height of the stand pose
-
-constexpr double kMaximumLevelingStrength = 2.0;
-constexpr double kLevelingHeightGain = 0.4;
-constexpr double kMaximumLevelingHeightCorrection = 0.06;
 } // namespace
 
-Control::Control(World& world) : world_(world), legModel_(world, kStandFemur, kStandTibia), gaitEngine_(kStandFemur, kStandTibia) {}
+Control::Control(World& world) : world_(world), legModel_(world, kStandFemur, kStandTibia), gaitEngine_(kStandFemur, kStandTibia), stanceController_(world, legModel_) {}
 
 void Control::holdStandPose() {
   isWalking_ = false;
@@ -66,7 +60,7 @@ void Control::holdStandPose() {
   isSitting_ = false;
   poseTransition_.reset();
 
-  clearStanceTargets();
+  stanceController_.clearAnchors();
   updateStaticStandTargets();
 }
 
@@ -77,7 +71,7 @@ void Control::startWalking() {
   isSitting_ = false;
   poseTransition_.reset();
 
-  clearStanceTargets();
+  stanceController_.clearAnchors();
 }
 
 void Control::sit() {
@@ -183,18 +177,18 @@ void Control::update() {
 
   std::array<double, kLegCount> heightScales;
   for (int legId = 0; legId < kLegCount; ++legId)
-    heightScales[legId] = calculateLeveledHeightScale(legId, parameters_.stanceHeight);
+    heightScales[legId] = stanceController_.leveledHeightScale(legId, parameters_.stanceHeight, parameters_.levelingStrength);
 
   const GaitEngine::StepResult gaitStep = gaitEngine_.advance(world_.timestep(), parameters_, isManual(), legModel_, heightScales);
 
   for (int legId = 0; legId < kLegCount; ++legId) {
     const GaitEngine::LegTrajectory& trajectory = gaitStep.legs[legId];
     if (trajectory.inStance) {
-      setTerrainAwareStanceTarget(legId, trajectory.coxa, parameters_.stanceHeight);
+      applyStanceTargets(legId, trajectory.coxa, parameters_.stanceHeight);
       continue;
     }
 
-    stanceTargets_[legId].active = false;
+    stanceController_.releaseAnchor(legId);
     setLegTargetAngles(legId, trajectory.coxa, trajectory.femur, trajectory.tibia);
   }
 
@@ -202,7 +196,7 @@ void Control::update() {
     advanceDance();
 
   if (gaitStep.adoptedNewGait)
-    clearStanceTargets();
+    stanceController_.clearAnchors();
 
   if (pendingSit_ && gaitStep.completedCycle) {
     beginPoseTransition(Pose::Sit);
@@ -211,76 +205,20 @@ void Control::update() {
 
 void Control::updateStaticStandTargets() {
   for (int legId = 0; legId < kLegCount; ++legId) {
-    setTerrainAwareStanceTarget(legId, kStandCoxa, kNominalStandHeight);
+    applyStanceTargets(legId, kStandCoxa, kNominalStandHeight);
   }
 }
 
-void Control::clearStanceTargets() {
-  for (StanceTarget& target : stanceTargets_)
-    target.active = false;
-}
-
-std::optional<WorldPosition> Control::inclinedStanceWorldTarget(int legId, double x, double y, double stanceHeight) const {
-  const std::optional<TerrainObservation> terrain = world_.observeTerrain(x, y);
-  if (!terrain || terrain->normal[2] > 0.999)
-    return std::nullopt;
-  const LegMountObservation mount = world_.observeLegMount(legId);
-  const std::optional<TerrainObservation> mountTerrain = world_.observeTerrain(mount.position[0], mount.position[1]);
-  if (!mountTerrain)
-    return std::nullopt;
-  const double terrainRelativeHeight = terrain->position[2] - mountTerrain->position[2];
-  const double levelingCorrection = calculateLeveledHeighCorrection(legId);
-  return WorldPosition{x, y, mount.position[2] - stanceHeight + terrainRelativeHeight + levelingCorrection};
-}
-
-void Control::setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight) {
-  const auto useFlatGroundStanceTarget = [&] {
-    stanceTargets_[legId].active = false;
-    const double heightScale = calculateLeveledHeightScale(legId, stanceHeight);
-    setLegTargetAngles(legId, coxa, kStandFemur * heightScale, kStandTibia * heightScale);
-  };
-
-  if (parameters_.levelingStrength == 0.0) {
-    useFlatGroundStanceTarget();
-    return;
-  }
-
-  StanceTarget& anchor = stanceTargets_[legId];
-  const FootObservation foot = world_.observeFoot(legId);
-  const bool footOnTerrain = !foot.terrainContacts.empty();
-
-  if (!anchor.active) {
-    const HorizontalPosition aim = footOnTerrain ? HorizontalPosition{foot.tipPosition[0], foot.tipPosition[1]} : calculateNominalFootPosition(legId, coxa);
-    const std::optional<WorldPosition> worldTarget = inclinedStanceWorldTarget(legId, aim.x, aim.y, stanceHeight);
-    if (!worldTarget) {
-      useFlatGroundStanceTarget();
-      return;
-    }
-    const LegJointTargets jointTargets = solveLegInverseKinematics(legId, *worldTarget);
-    if (footOnTerrain)
-      anchor = {true, foot.tipPosition[0], foot.tipPosition[1], worldTarget->z};
+void Control::applyStanceTargets(int legId, double coxa, double stanceHeight) {
+  const std::optional<WorldPosition> footTarget = stanceController_.stanceFootTarget(legId, coxa, stanceHeight, parameters_.levelingStrength);
+  if (footTarget) {
+    const LegJointTargets jointTargets = solveLegInverseKinematics(legId, *footTarget);
     setLegTargetAngles(legId, jointTargets.coxa, jointTargets.femur, jointTargets.tibia);
     return;
   }
 
-  const std::optional<TerrainObservation> anchorTerrain = world_.observeTerrain(anchor.x, anchor.y);
-  if (!anchorTerrain) {
-    useFlatGroundStanceTarget();
-    return;
-  }
-  const WorldPosition worldTarget{anchor.x, anchor.y, anchorTerrain->position[2] + calculateLeveledHeighCorrection(legId)};
-  const LegJointTargets jointTargets = solveLegInverseKinematics(legId, worldTarget);
-  setLegTargetAngles(legId, jointTargets.coxa, jointTargets.femur, jointTargets.tibia);
-}
-
-HorizontalPosition Control::calculateNominalFootPosition(int legId, double coxa) const {
-  const LegMountObservation mount = world_.observeLegMount(legId);
-  const double footReach = legModel_.leg(legId).footReach;
-  const double localForward = footReach * std::cos(coxa);
-  const double localLeft = footReach * std::sin(coxa);
-
-  return HorizontalPosition{mount.position[0] + localForward * mount.forward[0] + localLeft * mount.left[0],
-                            mount.position[1] + localForward * mount.forward[1] + localLeft * mount.left[1]};
+  const double heightScale = stanceController_.leveledHeightScale(legId, stanceHeight, parameters_.levelingStrength);
+  setLegTargetAngles(legId, coxa, kStandFemur * heightScale, kStandTibia * heightScale);
 }
 
 LegJointTargets Control::solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const {
@@ -325,7 +263,7 @@ void Control::beginPoseTransition(Pose destination) {
   }
   isWalking_ = false;
   isSitting_ = false;
-  clearStanceTargets();
+  stanceController_.clearAnchors();
   poseTransition_ = transition;
 }
 
@@ -368,15 +306,6 @@ double Control::calculateSmoothstepBlendFraction(const double& timeFraction) con
   // smoothstep polynomial ->  3t² − 2t³ = t²(3 − 2t)
   return timeFraction * timeFraction * (3.0 - 2.0 * timeFraction);
 }
-
-double Control::calculateLeveledHeighCorrection(int legId) const {
-  const double strength = std::clamp(parameters_.levelingStrength, 0.0, kMaximumLevelingStrength);
-
-  const double requestedCorrection = kLevelingHeightGain * strength * world_.trunkPitch() * legModel_.leg(legId).foreAftPosition;
-  return std::clamp(requestedCorrection, -kMaximumLevelingHeightCorrection, kMaximumLevelingHeightCorrection);
-}
-
-double Control::calculateLeveledHeightScale(int legId, double stanceHeight) const { return (stanceHeight + calculateLeveledHeighCorrection(legId)) / kNominalStandHeight; }
 
 void Control::setLegTargetAngles(int legId, double coxa, double femur, double tibia) {
   const std::array<double, kLegJointCount> requestedTargets{coxa, femur, tibia};

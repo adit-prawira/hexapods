@@ -2,21 +2,11 @@
 #include "control/gait_engine.hpp"
 #include "control/leg_ik.hpp"
 #include "control/leg_model.hpp"
+#include "control/stance_controller.hpp"
 #include "world/morphology.hpp"
 #include "world/world.hpp"
 #include <array>
 #include <optional>
-
-struct HorizontalPosition {
-  double x = 0.0;
-  double y = 0.0;
-};
-
-struct WorldPosition {
-  double x = 0.0;
-  double y = 0.0;
-  double z = 0.0;
-};
 
 class Control {
 public:
@@ -90,19 +80,9 @@ private:
     int stepsElapsed = 0;
   };
 
-  struct StanceTarget {
-    bool active = false;
-    double x = 0.0;
-    double y = 0.0;
-    double terrainHeight = 0.0;
-  };
-
   void updateStaticStandTargets();
-  void clearStanceTargets();
-  void setTerrainAwareStanceTarget(int legId, double coxa, double stanceHeight);
-  std::optional<WorldPosition> inclinedStanceWorldTarget(int legId, double x, double y, double stanceHeight) const;
+  void applyStanceTargets(int legId, double coxa, double stanceHeight);
 
-  HorizontalPosition calculateNominalFootPosition(int legId, double coxa) const;
   LegJointTargets solveLegInverseKinematics(int legId, const WorldPosition& worldTargetPosition) const;
 
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
@@ -111,8 +91,6 @@ private:
   void advanceDance();
 
   double calculateSmoothstepBlendFraction(const double& timeFraction) const;
-  double calculateLeveledHeightScale(int legId, double stanceHeight) const;
-  double calculateLeveledHeighCorrection(int legId) const;
 
   void beginPoseTransition(Pose destination);
   void advancePoseTransition();
@@ -123,6 +101,7 @@ private:
   World& world_;
   LegModel legModel_;
   GaitEngine gaitEngine_;
+  StanceController stanceController_;
   GaitParameters parameters_;
   DriveMode driveMode_ = DriveMode::Automatic;
 
@@ -132,6 +111,4 @@ private:
   bool isSitting_ = false;
   std::optional<PoseTransition> poseTransition_;
   std::optional<Dance> dance_;
-
-  std::array<StanceTarget, kLegCount> stanceTargets_{};
 };
