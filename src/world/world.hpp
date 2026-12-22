@@ -71,6 +71,9 @@ public:
   // Throws when the id is outside the model's actuator range
   void setActuatorTarget(int actuatorId, double target);
 
+  // Current target written to an actuator, by id.
+  double actuatorTarget(int actuatorId) const { return data_->ctrl[actuatorId]; }
+
   // Facts observation about what is physically true currently.
   // The HUD will display them
   double maxJointTrackingError() const; // worst |qpos - ctrl|, radians (value for safety metric and evaluation)

@@ -36,9 +36,11 @@ FetchContent_MakeAvailable(imgui)
 add_executable(hexapods
   src/main.cpp
   src/control/control.cpp
+  src/control/dance.cpp
   src/control/gait_engine.cpp
   src/control/leg_ik.cpp
   src/control/leg_model.cpp
+  src/control/pose_machine.cpp
   src/control/stance_controller.cpp
   src/world/world.cpp
   src/world/terrain.cpp

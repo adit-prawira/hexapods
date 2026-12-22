@@ -1,7 +1,9 @@
 #pragma once
+#include "control/dance.hpp"
 #include "control/gait_engine.hpp"
 #include "control/leg_ik.hpp"
 #include "control/leg_model.hpp"
+#include "control/pose_machine.hpp"
 #include "control/stance_controller.hpp"
 #include "world/morphology.hpp"
 #include "world/world.hpp"
@@ -10,7 +12,6 @@
 
 class Control {
 public:
-  enum class Pose { Sit, Stand };
   struct DriveMode {
     enum Enum { Automatic, Manual };
 
@@ -66,20 +67,6 @@ public:
   void commandFootTarget(int legId, const WorldPosition& worldTargetPosition);
 
 private:
-  struct PoseTransition {
-    Pose destination = Pose::Sit;
-    std::array<double, kLegCount * kLegJointCount> startTargets{};
-    std::array<double, kLegCount * kLegJointCount> endTargets{};
-    int stepsElapsed = 0;
-    int stepsTotal = 0;
-  };
-
-  struct Dance {
-    GaitParameters savedParameters;
-    double phase = 0.0;
-    int stepsElapsed = 0;
-  };
-
   void updateStaticStandTargets();
   void applyStanceTargets(int legId, double coxa, double stanceHeight);
 
@@ -87,28 +74,13 @@ private:
 
   void setLegTargetAngles(int legId, double coxa, double femur, double tibia);
 
-  void applyDanceKeyframe();
-  void advanceDance();
-
-  double calculateSmoothstepBlendFraction(const double& timeFraction) const;
-
-  void beginPoseTransition(Pose destination);
-  void advancePoseTransition();
-  void captureCurrentTargets(std::array<double, kLegCount * kLegJointCount>& targets) const;
-  bool isTransitioningTo(Pose target) const;
-  bool isInterruptingAnotherTransition() const;
-
   World& world_;
   LegModel legModel_;
   GaitEngine gaitEngine_;
   StanceController stanceController_;
+  PoseMachine poseMachine_;
   GaitParameters parameters_;
   DriveMode driveMode_ = DriveMode::Automatic;
 
-  bool isWalking_ = false;
-
-  bool pendingSit_ = false;
-  bool isSitting_ = false;
-  std::optional<PoseTransition> poseTransition_;
   std::optional<Dance> dance_;
 };
