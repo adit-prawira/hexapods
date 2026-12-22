@@ -1,5 +1,6 @@
 #pragma once
 #include "control/control.hpp"
+#include "events/command_interpreter.hpp"
 #include "events/journal.hpp"
 #include "presentation/camera.hpp"
 #include "presentation/keyboard.hpp"
@@ -47,7 +48,6 @@ private:
 
   void toggleDriveMode();
   void toggleActuator();
-  void applyTeleopCommands();
 
   void stepWorld(double frameSeconds);
 
@@ -68,6 +68,7 @@ private:
   TerrainSwitch& terrainSwitch_;
   Journal& journal_;
   Control& control_;
+  CommandInterpreter interpreter_;
   Camera camera_;
   Keyboard keyboard_;
   std::unique_ptr<Mouse> mouse_;
