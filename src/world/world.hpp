@@ -50,6 +50,10 @@ public:
   void reset();
   void loadTerrain(const std::string& modelPath);
 
+  // Adopt another world's model, state, and bindings, leaving the other world
+  // holding this one's previous resources (freed when it goes out of scope).
+  void swap(World& other) noexcept;
+
   const mjModel& model() const { return *model_; }
   const Terrain& terrain() const { return terrain_; }
   const mjData& data() const { return *data_; }
