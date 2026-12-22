@@ -46,10 +46,10 @@ struct TeleopHeldKeys {
 constexpr double kTeleopTurnRate = 1.5; // rad/s while Q or E is held, the viewer's command
 
 void recomputeTeleopCommands(Control& control, const TeleopHeldKeys& heldKeys) {
-  GaitParameters& parameters = control.gaitParameters();
-  parameters.forward = (heldKeys.forward ? 1.0 : 0.0) - (heldKeys.backward ? 1.0 : 0.0);
-  parameters.lateral = (heldKeys.left ? 1.0 : 0.0) - (heldKeys.right ? 1.0 : 0.0);
-  parameters.turnRate = (heldKeys.turnRight ? kTeleopTurnRate : 0.0) - (heldKeys.turnLeft ? kTeleopTurnRate : 0.0);
+  DriveCommand& command = control.driveCommand();
+  command.forward = (heldKeys.forward ? 1.0 : 0.0) - (heldKeys.backward ? 1.0 : 0.0);
+  command.lateral = (heldKeys.left ? 1.0 : 0.0) - (heldKeys.right ? 1.0 : 0.0);
+  command.turnRate = (heldKeys.turnRight ? kTeleopTurnRate : 0.0) - (heldKeys.turnLeft ? kTeleopTurnRate : 0.0);
 }
 
 void applyTeleopEvent(Control& control, TeleopHeldKeys& heldKeys, const InputEvent& event) {
@@ -114,7 +114,7 @@ void applySliderEvent(Control& control, const InputEvent& event) {
   else if (key == "stanceHeight")
     parameters.stanceHeight = value;
   else if (key == "turnRate")
-    parameters.turnRate = value;
+    control.driveCommand().turnRate = value;
   else if (key == "speed")
     parameters.speed = value;
   else if (key == "levelingStrength")
@@ -495,19 +495,19 @@ bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) 
     for (const InputEvent& event : sliderSession) {
       if (event.stepIndex != static_cast<uint64_t>(step))
         continue;
-      GaitParameters& parameters = control.gaitParameters();
       if (event.type == InputEvent::Type::Dance) {
         applyDanceEvent(control, event);
         continue;
       }
       if (event.type == InputEvent::Type::Gait) {
         control.stopDance();
+        DriveCommand& command = control.driveCommand();
         if (event.payload == "tripod")
-          parameters.gait = GaitParameters::Gait::Tripod;
+          command.gait = DriveCommand::Gait::Tripod;
         else if (event.payload == "ripple")
-          parameters.gait = GaitParameters::Gait::Ripple;
+          command.gait = DriveCommand::Gait::Ripple;
         else if (event.payload == "wave")
-          parameters.gait = GaitParameters::Gait::Wave;
+          command.gait = DriveCommand::Gait::Wave;
         continue;
       }
       // Pose payloads are bare tokens like Gait — branch before the
@@ -605,13 +605,13 @@ bool scenarioGaitSwitch(const std::string& modelPath, uint64_t /*seed*/) {
     for (const InputEvent& event : gaitSession) {
       if (event.stepIndex != stepIndex)
         continue;
-      GaitParameters& parameters = control.gaitParameters();
+      DriveCommand& command = control.driveCommand();
       if (event.payload == "tripod")
-        parameters.gait = GaitParameters::Gait::Tripod;
+        command.gait = DriveCommand::Gait::Tripod;
       else if (event.payload == "ripple")
-        parameters.gait = GaitParameters::Gait::Ripple;
+        command.gait = DriveCommand::Gait::Ripple;
       else if (event.payload == "wave")
-        parameters.gait = GaitParameters::Gait::Wave;
+        command.gait = DriveCommand::Gait::Wave;
     }
   };
 
@@ -642,7 +642,7 @@ bool scenarioGaitSwitch(const std::string& modelPath, uint64_t /*seed*/) {
 }
 
 // Given the hexapod commanded to spin in place (stride 0, turnRate 1.5 rad/s
-// set on the parameter surface), then it yaws a full 360 degrees within 30 s
+// commanded), then it yaws a full 360 degrees within 30 s
 // (at the commanded rate a full turn takes ~4.2 s — a wide margin), never
 // falls (trunk >= 0.10 m, the stand gate's geometric band), and stays in
 // place (never wanders more than 0.25 m from the turn-start point — the
@@ -661,8 +661,8 @@ bool scenarioTurn360(const std::string& modelPath, uint64_t /*seed*/) {
   }
 
   control.startWalking();
-  control.gaitParameters().stride = 0.0;   // spin in place: no forward stride
-  control.gaitParameters().turnRate = 1.5; // rad/s, the full slider range
+  control.gaitParameters().stride = 0.0; // spin in place: no forward stride
+  control.driveCommand().turnRate = 1.5; // rad/s, the full slider range
 
   const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
   const double startX = world.data().xpos[kSpatialDimensions * trunkBody];
@@ -1114,9 +1114,10 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
     parameters.stride = 0.08;
     parameters.stanceHeight = 0.15;
     parameters.speed = 1.1;
-    parameters.turnRate = 0.0;
-    parameters.gait = GaitParameters::Gait::Tripod;
     parameters.levelingStrength = 0.0;
+    DriveCommand& command = sessionControl.driveCommand();
+    command.turnRate = 0.0;
+    command.gait = DriveCommand::Gait::Tripod;
   };
   setPreDanceParameters(control);
   setPreDanceParameters(replayControl);
@@ -1211,8 +1212,9 @@ bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
 
   const auto hasRestoredPreDanceParameters = [&]() {
     const GaitParameters& parameters = control.gaitParameters();
-    return parameters.frequency == 1.2 && parameters.stride == 0.08 && parameters.stanceHeight == 0.15 && parameters.speed == 1.1 && parameters.turnRate == 0.0 &&
-           parameters.gait == GaitParameters::Gait::Tripod && parameters.levelingStrength == 0.0;
+    const DriveCommand& command = control.driveCommand();
+    return parameters.frequency == 1.2 && parameters.stride == 0.08 && parameters.stanceHeight == 0.15 && parameters.speed == 1.1 && command.turnRate == 0.0 &&
+           command.gait == DriveCommand::Gait::Tripod && parameters.levelingStrength == 0.0;
   };
   const bool completedNaturally = !control.isDancing() && danceSteps >= minimumDanceSteps && hasRestoredPreDanceParameters();
 

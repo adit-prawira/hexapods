@@ -13,14 +13,14 @@ constexpr double kSwingLift = 0.6; // lower-leg fold at mid-swing (radians)
 
 GaitEngine::GaitEngine(double standFemur, double standTibia) : standFemur_(standFemur), standTibia_(standTibia) {}
 
-void GaitEngine::start(GaitParameters::Gait gait) {
+void GaitEngine::start(DriveCommand::Gait gait) {
   gaitPhase_ = 0.0;
   activeGait_ = gait;
 }
 
 double GaitEngine::phaseAdvancePerStep(double timestep, const GaitParameters& parameters) { return timestep * parameters.frequency * parameters.speed; }
 
-GaitEngine::StepResult GaitEngine::advance(double timestep, const GaitParameters& parameters, bool manualDrive, const LegModel& legModel,
+GaitEngine::StepResult GaitEngine::advance(double timestep, const GaitParameters& parameters, const DriveCommand& command, bool manualDrive, const LegModel& legModel,
                                            const std::array<double, kLegCount>& heightScales) {
   StepResult result;
 
@@ -35,7 +35,7 @@ GaitEngine::StepResult GaitEngine::advance(double timestep, const GaitParameters
     LegTrajectory& trajectory = result.legs[legId];
     trajectory.phase = legPhase;
     trajectory.inStance = legPhase < dutyFactor;
-    trajectory.coxa = calculateCoxaTargetAngle(legModel.leg(legId), parameters, manualDrive, legPhase, dutyFactor);
+    trajectory.coxa = calculateCoxaTargetAngle(legModel.leg(legId), parameters, command, manualDrive, legPhase, dutyFactor);
     trajectory.femur = standFemur_ * heightScale;
     if (trajectory.inStance) {
       trajectory.tibia = stanceTibia;
@@ -52,18 +52,18 @@ GaitEngine::StepResult GaitEngine::advance(double timestep, const GaitParameters
   gaitPhase_ += phaseAdvancePerStep(timestep, parameters);
 
   result.completedCycle = std::floor(gaitPhase_) > std::floor(previousGaitPhase);
-  if (result.completedCycle && parameters.gait != activeGait_) {
-    start(parameters.gait);
+  if (result.completedCycle && command.gait != activeGait_) {
+    start(command.gait);
     result.adoptedNewGait = true;
   }
   return result;
 }
 
-double GaitEngine::calculateCommandedStride(const GaitParameters& parameters, bool manualDrive, const LegBinding& binding) const {
+double GaitEngine::calculateCommandedStride(const GaitParameters& parameters, const DriveCommand& command, bool manualDrive, const LegBinding& binding) const {
   if (!manualDrive)
     return parameters.stride;
-  double forward = parameters.forward;
-  double lateral = parameters.lateral;
+  double forward = command.forward;
+  double lateral = command.lateral;
   const double commandLength = std::hypot(forward, lateral);
   if (commandLength > 1.0) {
     forward /= commandLength;
@@ -72,9 +72,10 @@ double GaitEngine::calculateCommandedStride(const GaitParameters& parameters, bo
   return parameters.stride * (forward + lateral * binding.lateralPush);
 }
 
-double GaitEngine::calculateCoxaTargetAngle(const LegBinding& binding, const GaitParameters& parameters, bool manualDrive, double legPhase, double dutyFactor) const {
-  const double turnStride = binding.footReach * parameters.turnRate / (parameters.frequency * parameters.speed);
-  const double commandedStride = calculateCommandedStride(parameters, manualDrive, binding);
+double GaitEngine::calculateCoxaTargetAngle(const LegBinding& binding, const GaitParameters& parameters, const DriveCommand& command, bool manualDrive, double legPhase,
+                                            double dutyFactor) const {
+  const double turnStride = binding.footReach * command.turnRate / (parameters.frequency * parameters.speed);
+  const double commandedStride = calculateCommandedStride(parameters, command, manualDrive, binding);
   const double effectiveStride = commandedStride + binding.sideSign * turnStride;
   const double strideLimit = 2 * binding.footReach * std::sin(binding.coxaLimit);
   const double peakCoxaAngleForStride = std::asin(std::clamp(effectiveStride, -strideLimit, strideLimit) / (2 * binding.footReach));

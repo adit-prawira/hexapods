@@ -55,6 +55,7 @@ public:
   void useManualDriveMode();
 
   GaitParameters& gaitParameters() { return parameters_; }
+  DriveCommand& driveCommand() { return command_; }
 
   void update();
   void resetGaitParameters();
@@ -80,6 +81,7 @@ private:
   StanceController stanceController_;
   PoseMachine poseMachine_;
   GaitParameters parameters_;
+  DriveCommand command_;
   DriveMode driveMode_ = DriveMode::Automatic;
 
   std::optional<Dance> dance_;
