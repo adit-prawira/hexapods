@@ -27,7 +27,7 @@ constexpr std::array<const char*, kTotalTerrainOptions> kTerrainPaths = {"models
 } // namespace
 
 Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control, TerrainSwitch& terrainSwitch)
-    : world_(world), clock_(clock), journal_(journal), control_(control), terrainSwitch_(terrainSwitch), interpreter_(control) {
+    : world_(world), clock_(clock), journal_(journal), control_(control), terrainSwitch_(terrainSwitch), interpreter_(control), session_(world, control, clock, journal) {
   glfwSetErrorCallback(onGlfwError);
   if (!glfwInit())
     throw std::runtime_error("glfwInit failed");
@@ -115,11 +115,7 @@ void Viewer::handlePauseCommand() {
 void Viewer::handleResetCommand() {
   if (keyboard_.justPressed(GLFW_KEY_R)) {
     stopPerturbation();
-    world_.reset();
-    control_.resetGaitParameters();
-    control_.startWalking();
-    clock_.startEpoch();
-    journal_.append({0, InputEvent::Type::Reset, "reset"});
+    session_.resetEpoch();
   }
 }
 
@@ -334,15 +330,7 @@ void Viewer::updateCamera() {
   }
 };
 
-void Viewer::stepWorld(double frameSeconds) {
-  const uint64_t stepsDue = clock_.advance(frameSeconds);
-  for (uint64_t step = 0; step < stepsDue; ++step) {
-    control_.update();
-    world_.applyPertubationForce(perturb_);
-    world_.step();
-    ++totalSteps_;
-  }
-}
+void Viewer::stepWorld(double frameSeconds) { totalSteps_ += session_.advance(frameSeconds, perturb_); }
 
 void Viewer::draw() {
   int frameBufferWidth = 0;

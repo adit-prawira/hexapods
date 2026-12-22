@@ -7,6 +7,7 @@
 #include "presentation/mouse.hpp"
 
 #include "session/clock.hpp"
+#include "session/session.hpp"
 #include "session/terrain_switch.hpp"
 #include "world/world.hpp"
 #include <GLFW/glfw3.h>
@@ -69,6 +70,7 @@ private:
   Journal& journal_;
   Control& control_;
   CommandInterpreter interpreter_;
+  Session session_;
   Camera camera_;
   Keyboard keyboard_;
   std::unique_ptr<Mouse> mouse_;
