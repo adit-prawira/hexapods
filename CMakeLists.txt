@@ -39,6 +39,7 @@ add_executable(hexapods
   src/control/gait_engine.cpp
   src/control/leg_ik.cpp
   src/control/leg_model.cpp
+  src/control/stance_controller.cpp
   src/world/world.cpp
   src/world/terrain.cpp
   src/session/clock.cpp
