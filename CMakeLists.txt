@@ -50,6 +50,8 @@ add_executable(hexapods
   src/events/command_interpreter.cpp
   src/events/journal.cpp
   src/presentation/viewer.cpp
+  src/presentation/hud.cpp
+  src/presentation/perturbation.cpp
   src/presentation/keyboard.cpp
   src/presentation/mouse.cpp
   src/verification/scenario.cpp
