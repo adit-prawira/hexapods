@@ -55,7 +55,11 @@ add_executable(hexapods
   src/presentation/keyboard.cpp
   src/presentation/mouse.cpp
   src/verification/scenario.cpp
-  tests/scenarios.cpp
+  tests/scenarios_locomotion.cpp
+  tests/scenarios_terrain.cpp
+  tests/scenarios_events.cpp
+  tests/scenarios_contact.cpp
+  tests/scenarios_ik.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
