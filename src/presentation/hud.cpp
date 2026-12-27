@@ -34,7 +34,7 @@ void Hud::draw() {
 void Hud::toggleActuator() {
   const bool isActuatorEnabled = world_.isActuationEnabled();
   if (isActuatorEnabled)
-    world_.disabledActuation();
+    world_.disableActuation();
   else
     world_.enableActuation();
   std::string label = isActuatorEnabled ? "Actuator OFF" : "Actuator ON";

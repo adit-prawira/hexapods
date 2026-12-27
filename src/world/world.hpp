@@ -45,7 +45,7 @@ public:
   World(const World&) = delete;
   World& operator=(const World&) = delete;
 
-  void applyPertubationForce(const mjvPerturb& perturb);
+  void applyPerturbationForce(const mjvPerturb& perturb);
   void step();
   void reset();
   void loadTerrain(const std::string& modelPath);
@@ -67,7 +67,7 @@ public:
   void enableActuation();
 
   // Removes all forces, so the robot answers only to gravity and contact
-  void disabledActuation();
+  void disableActuation();
 
   bool isActuationEnabled() const;
 

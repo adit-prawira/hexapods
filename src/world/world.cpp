@@ -28,7 +28,7 @@ World::World(const std::string& modelPath) : terrain_(modelPath), model_(terrain
 
 World::~World() { mj_deleteData(data_); }
 
-void World::applyPertubationForce(const mjvPerturb& perturb) {
+void World::applyPerturbationForce(const mjvPerturb& perturb) {
   mju_zero(data_->xfrc_applied, kSpatialForceDimensions * model_->nbody);
   mjv_applyPerturbForce(model_, data_, &perturb);
 }
@@ -56,7 +56,7 @@ void World::loadTerrain(const std::string& modelPath) {
   if (actuationWasEnabled)
     enableActuation();
   else
-    disabledActuation();
+    disableActuation();
 }
 
 void World::swap(World& other) noexcept {
@@ -73,7 +73,7 @@ void World::swap(World& other) noexcept {
 
 void World::enableActuation() { model_->opt.disableflags &= ~mjDSBL_ACTUATION; }
 
-void World::disabledActuation() { model_->opt.disableflags |= mjDSBL_ACTUATION; }
+void World::disableActuation() { model_->opt.disableflags |= mjDSBL_ACTUATION; }
 
 bool World::isActuationEnabled() const { return (model_->opt.disableflags & mjDSBL_ACTUATION) == 0; }
 

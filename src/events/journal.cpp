@@ -1,5 +1,6 @@
 #include "events/journal.hpp"
 #include "events/input_event.hpp"
+#include "utility/fnv1a64.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <ios>
@@ -7,21 +8,13 @@
 #include <mujoco/mujoco.h>
 
 namespace {
-constexpr uint64_t kInitialHash = 1469598103934665603ull;
-constexpr uint64_t kFnv1a64Prime = 1099511628211ull;
-
-void mixByte(uint64_t& hash, unsigned char byte) {
-  hash ^= byte;
-  hash *= kFnv1a64Prime;
-}
-
 uint64_t hashFile(const std::filesystem::path& path, uint64_t hash) {
   std::ifstream input(path, std::ios::binary);
   if (!input)
     throw std::runtime_error("model fingerprint cannot read '" + path.string() + "'");
 
   for (int byte = input.get(); byte != EOF; byte = input.get())
-    mixByte(hash, static_cast<unsigned char>(byte));
+    fnv1a64::mixByte(hash, static_cast<unsigned char>(byte));
 
   if (!input.eof())
     throw std::runtime_error("model fingerprint failed while reading '" + path.string() + "'");
@@ -47,14 +40,14 @@ uint64_t hasModel(const std::string& modelPath, const std::vector<std::string>& 
   const auto onSort = [&](const ModelFile& first, const ModelFile& second) { return first.relativePath < second.relativePath; };
 
   std::sort(files.begin(), files.end(), onSort);
-  uint64_t hash = kInitialHash;
+  uint64_t hash = fnv1a64::kInitialHash;
   for (const ModelFile& file : files) {
     for (unsigned char byte : file.relativePath)
-      mixByte(hash, byte);
+      fnv1a64::mixByte(hash, byte);
 
-    mixByte(hash, 0);
+    fnv1a64::mixByte(hash, 0);
     hash = hashFile(file.sourcePath, hash);
-    mixByte(hash, 0);
+    fnv1a64::mixByte(hash, 0);
   }
 
   return hash;

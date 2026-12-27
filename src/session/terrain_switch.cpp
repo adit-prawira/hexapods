@@ -22,7 +22,7 @@ void TerrainSwitch::select(const std::string& modelPath) {
   if (actuationWasEnabled)
     world_.enableActuation();
   else
-    world_.disabledActuation();
+    world_.disableActuation();
 
   control_.resetForNewModel();
   clock_.startEpoch();
