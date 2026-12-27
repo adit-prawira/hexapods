@@ -1,0 +1,1013 @@
+// Behavioral gates for the hexapods scenario harness. Each gate is a claim:
+// "given [scenario], then [expectation]". Gates self-register with the
+// Verification harness at startup; `make test` runs them.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "control/control.hpp"
+#include "events/command_interpreter.hpp"
+#include "events/input_event.hpp"
+#include "events/journal.hpp"
+#include "session/terrain_switch.hpp"
+#include "verification/scenario.hpp"
+#include "world/terrain.hpp"
+#include "world/world.hpp"
+
+namespace {
+
+// Given two identical worlds walking in lockstep, then their state streams
+// are bit-identical. Two independently constructed Worlds, gait active from
+// launch — the comparison can never see a value next to itself, and the gait
+// engine's ctrl-writing path is inside the claim.
+bool scenarioDeterminism(const std::string& modelPath, uint64_t /*seed*/) {
+  World firstWorld(modelPath);
+  World secondWorld(modelPath);
+  Control firstControl(firstWorld);
+  Control secondControl(secondWorld);
+  firstControl.startWalking();
+  secondControl.startWalking();
+  constexpr int stepCount = 500;
+
+  for (int step = 0; step < stepCount; ++step) {
+    firstControl.update();
+    secondControl.update();
+    firstWorld.step();
+    secondWorld.step();
+    if (verification::hashState(firstWorld.model(), firstWorld.data()) != verification::hashState(secondWorld.model(), secondWorld.data())) {
+      std::printf("determinism: FAIL - state streams diverged at step %d\n", step);
+      return false;
+    }
+  }
+
+  std::printf("determinism: given two identical worlds walking %dx in lockstep, "
+              "then state streams are bit-identical: PASS\n",
+              stepCount);
+  return true;
+}
+
+// Given the hexapod launched with the stand pose commanded, then it stands
+// up and holds: across the final 60 s of a 64 s run (the first 4 s absorbs
+// the stand-up transient), the worst joint tracking error stays below
+// 0.05 rad and the trunk never sinks below 0.10 m. The thresholds are
+// independent of the code: 0.05 rad is the story #10 acceptance number, and
+// the height band comes from geometry — standing is 0.16 m (0.32 m of tibia
+// drop less 0.16 m of femur rise), belly rest is 0.055 m; 0.10 m sits far
+// from both.
+bool scenarioStand(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  Control control(world);
+  control.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s for the stand-up transient
+  constexpr int holdSteps = 30000;   // 60.0 s the story requires held
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+  }
+
+  double worstTrackingError = 0.0;
+  double lowestTrunkHeight = 2.0;
+  for (int step = 0; step < holdSteps; ++step) {
+    world.step();
+    worstTrackingError = std::max(worstTrackingError, world.maxJointTrackingError());
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+  }
+
+  const bool passed = worstTrackingError < 0.05 && lowestTrunkHeight >= 0.10;
+  std::printf("stand: given the stand pose commanded from launch, then over "
+              "the last 60 s the worst tracking error is %.3f rad (need < 0.050) "
+              "and the lowest trunk height is %.3f m (need >= 0.100): %s\n",
+              worstTrackingError, lowestTrunkHeight, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod launched with actuation disabled, then gravity wins:
+// within 3 s the trunk rests below 0.08 m. Thresholds are independent of
+// the code: free fall from the 0.30 m spawn takes ~0.25 s, the belly rest
+// is 0.055 m (half the trunk) and the active stand is 0.16 m — 0.08 m sits
+// far from both. The permanent honest-physics check: no hidden force can
+// hold the robot up.
+bool scenarioSanity(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  Control control(world);
+  control.holdStandPose(); // targets parked; the breaker stays open
+  world.disabledActuation();
+
+  constexpr int collapseSteps = 1500; // 3.0 s of pure gravity and contact
+  for (int step = 0; step < collapseSteps; ++step) {
+    world.step();
+  }
+
+  const double trunkHeight = world.trunkHeight();
+  const bool passed = trunkHeight < 0.08;
+  std::printf("sanity: given actuation disabled from launch, then after 3.0 s of "
+              "gravity the trunk rests at %.3f m (need < 0.080): %s\n",
+              trunkHeight, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod standing, then commanded to walk, it covers 5 m of
+// forward displacement within 60 s of walking, straight (lateral drift
+// <= 0.25 m) with the trunk never near the ground (>= 0.10 m — the stand
+// gate's geometric band: standing 0.16 m, belly rest 0.055 m). The 4 s
+// stand-up transient is excluded from the clock, as in the stand gate.
+// Thresholds are the story #11 acceptance numbers and geometry, not code
+// outputs. Stops early at 5 m so the time-to-distance is the honest number.
+bool scenarioWalk5m(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  Control control(world);
+  control.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s for the stand-up transient
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+  }
+
+  const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  const double startLateral = world.data().xpos[kSpatialDimensions * trunkBody + 1];
+  const double startDistance = world.traveledDistance();
+
+  control.startWalking();
+
+  constexpr int walkBudgetSteps = 30000; // 60.0 s at dt = 0.002
+  constexpr double targetDistance = 5.0;
+  constexpr double maxLateralDrift = 0.25;
+  constexpr double minTrunkHeight = 0.10;
+
+  double distanceCovered = 0.0;
+  double worstLateralDrift = 0.0;
+  double lowestTrunkHeight = 2.0;
+  int stepsWalked = 0;
+
+  const auto walkStartWall = std::chrono::steady_clock::now();
+  for (int step = 0; step < walkBudgetSteps; ++step) {
+    control.update();
+    world.step();
+    ++stepsWalked;
+
+    distanceCovered = world.traveledDistance() - startDistance;
+    worstLateralDrift = std::max(worstLateralDrift, std::abs(world.data().xpos[kSpatialDimensions * trunkBody + 1] - startLateral));
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+
+    if (distanceCovered >= targetDistance)
+      break;
+  }
+  const double walkWallSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - walkStartWall).count();
+
+  const bool passed = distanceCovered >= targetDistance && worstLateralDrift <= maxLateralDrift && lowestTrunkHeight >= minTrunkHeight;
+  std::printf("walk-5m: given the walk commanded after stand-up, then %.2f m covered "
+              "in %.1f s (need >= 5.0 m in <= 60.0 s), lateral drift %.3f m "
+              "(need <= 0.250), lowest trunk %.3f m (need >= 0.100), "
+              "%.0f steps/s: %s\n",
+              distanceCovered, stepsWalked * world.timestep(), worstLateralDrift, lowestTrunkHeight, stepsWalked / walkWallSeconds, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod walking headless, then physics steps at >= 2000 steps/s
+// (the PRD performance budget for ~30 DOF). The floor sits far below what the
+// model actually achieves, so machine variance cannot flip the verdict.
+bool scenarioThroughput(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  Control control(world);
+  control.startWalking();
+
+  constexpr int measuredSteps = 5000; // 10.0 s of simulated time
+  const auto startWall = std::chrono::steady_clock::now();
+  for (int step = 0; step < measuredSteps; ++step) {
+    control.update();
+    world.step();
+  }
+  const double wallSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - startWall).count();
+  const double stepsPerSecond = measuredSteps / wallSeconds;
+
+  constexpr double minStepsPerSecond = 2000.0;
+  const bool passed = stepsPerSecond >= minStepsPerSecond;
+  std::printf("throughput: given %d headless walking steps on the hexapod, then "
+              "%.0f steps/s (need >= 2000): %s\n",
+              measuredSteps, stepsPerSecond, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the same scripted input session — InputEvents stamped by effect-step,
+// payloads in the exact format the viewer journals ("key value" for sliders,
+// gait token for Gait events, sit/stand token for Pose events) — applied into
+// two independently constructed worlds walking in lockstep, then their state
+// streams are bit-identical. A third, no-events baseline must end at a
+// DIFFERENT hash: that leg kills the false positive where ignored events leave
+// both worlds identical (a pure lockstep gate cannot tell the inputs did
+// nothing). Values sit inside the slider ranges; same-stamp events exercise
+// last-wins. The session includes a turnRate change, a gait switch, a speed
+// change, a sit/stand cycle, a manual teleop segment (drive mode switch,
+// forward/strafe/turn keys), and dance start/stop/interruption events so every
+// viewer input is proven replay-exact.
+// The run is long enough for the boundary switch to land AND for both pose
+// transitions to complete: sit at 200 adopts at a cycle boundary <= 400 and
+// settles <= 900; stand at 1200 settles <= 1700, leaving 800 steps of resumed
+// walking inside the run. No threshold is recomputed from code — the claim is
+// bit equality.
+bool scenarioSliderDeterminism(const std::string& modelPath, uint64_t /*seed*/) {
+  const std::vector<InputEvent> sliderSession{
+      {100, InputEvent::Type::Slider, "frequency 2.5"},
+      {100, InputEvent::Type::Slider, "stride 0.14"},
+      {200, InputEvent::Type::Pose, "sit"},
+      {300, InputEvent::Type::Slider, "stanceHeight 0.12"},
+      {500, InputEvent::Type::Slider, "frequency 1.0"},
+      {600, InputEvent::Type::Gait, "ripple"},
+      {700, InputEvent::Type::Slider, "stride 0.05"},
+      {700, InputEvent::Type::Slider, "frequency 2.0"},
+      {800, InputEvent::Type::Slider, "turnRate 1.0"},
+      {900, InputEvent::Type::Slider, "speed 2.0"},
+      {1200, InputEvent::Type::Pose, "stand"},
+      {1800, InputEvent::Type::DriveMode, "manual"},
+      {1850, InputEvent::Type::Key, "w press"},
+      {2000, InputEvent::Type::Key, "w release"},
+      {2050, InputEvent::Type::Key, "a press"},
+      {2200, InputEvent::Type::Key, "a release"},
+      {2250, InputEvent::Type::Key, "q press"},
+      {2400, InputEvent::Type::Key, "q release"},
+      {2450, InputEvent::Type::DriveMode, "automatic"},
+      {2600, InputEvent::Type::Dance, "start"},
+      {3000, InputEvent::Type::Dance, "stop"},
+      {3200, InputEvent::Type::Dance, "start"},
+      {3300, InputEvent::Type::Gait, "wave"},
+      {3400, InputEvent::Type::Dance, "start"},
+      {3500, InputEvent::Type::Slider, "stanceHeight 0.13"},
+      {3500, InputEvent::Type::Slider, "levelingStrength 0.0"},
+  };
+  constexpr int stepCount = 3600;
+
+  World firstWorld(modelPath);
+  World secondWorld(modelPath);
+  World baselineWorld(modelPath);
+  Control firstControl(firstWorld);
+  Control secondControl(secondWorld);
+  Control baselineControl(baselineWorld);
+  firstControl.startWalking();
+  secondControl.startWalking();
+  baselineControl.startWalking();
+
+  // Apply the session at the effect-step: when stepIndex() == stamp, before
+  // the update() that consumes it — the same convention the viewer stamps by.
+  // Interpreter state is per-world: each world interprets its own key stream.
+  CommandInterpreter firstInterpreter(firstControl);
+  CommandInterpreter secondInterpreter(secondControl);
+  const auto applySession = [&](CommandInterpreter& interpreter, int step) {
+    for (const InputEvent& event : sliderSession) {
+      if (event.stepIndex != static_cast<uint64_t>(step))
+        continue;
+      interpreter.apply(event);
+    }
+  };
+
+  for (int step = 0; step < stepCount; ++step) {
+    applySession(firstInterpreter, step);
+    applySession(secondInterpreter, step);
+    firstControl.update();
+    secondControl.update();
+    baselineControl.update();
+    firstWorld.step();
+    secondWorld.step();
+    baselineWorld.step();
+    if (verification::hashState(firstWorld.model(), firstWorld.data()) != verification::hashState(secondWorld.model(), secondWorld.data())) {
+      std::printf("slider-determinism: FAIL - state streams diverged at step %d\n", step);
+      return false;
+    }
+  }
+
+  const uint64_t sessionHash = verification::hashState(firstWorld.model(), firstWorld.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+  if (sessionHash == baselineHash) {
+    std::printf("slider-determinism: FAIL - input session left the trajectory unchanged (events ignored?)\n");
+    return false;
+  }
+
+  const bool levelingStrengthApplied = firstControl.gaitParameters().levelingStrength == 0.0 && secondControl.gaitParameters().levelingStrength == 0.0;
+  if (!levelingStrengthApplied) {
+    std::printf("slider-determinism: FAIL - levelingStrength slider event was not applied\n");
+    return false;
+  }
+
+  std::printf("slider-determinism: given the same scripted input session (sliders, turn rate, gait switch, speed, sit/stand, "
+              "teleop keys, drive mode, dance) applied at effect-steps into two worlds walking %dx in lockstep, then state streams are "
+              "bit-identical and differ from the no-events baseline: PASS\n",
+              stepCount);
+  return true;
+}
+
+// Given the hexapod walking, when gaits switch tripod -> ripple -> wave ->
+// tripod mid-walk (2 s in each, driven by scripted Gait events in the exact
+// format the viewer journals), then it never falls (trunk >= 0.10 m every
+// step — the stand gate's geometric band: standing 0.16 m, belly rest
+// 0.055 m), keeps walking (>= 0.5 m forward; every gait covers roughly
+// 0.15 m/s at defaults, so 8 s gives ~1.2 m — 0.5 is a wide margin), and the
+// final state hash DIFFERS from a tripod-only baseline world. That last leg
+// kills the false positive where ignored gait events let the robot walk
+// tripod forever and pass the first two claims. Thresholds are geometry and
+// story numbers, not code outputs.
+bool scenarioGaitSwitch(const std::string& modelPath, uint64_t /*seed*/) {
+  const std::vector<InputEvent> gaitSession{
+      {3000, InputEvent::Type::Gait, "ripple"},
+      {4000, InputEvent::Type::Gait, "wave"},
+      {5000, InputEvent::Type::Gait, "tripod"},
+  };
+
+  World world(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  baselineControl.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s stand-up transient, stand-gate precedent
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    baselineWorld.step();
+  }
+
+  control.startWalking();
+  baselineControl.startWalking();
+  const double startDistance = world.traveledDistance();
+
+  // Apply each event at its effect-stamp, before the update() that consumes
+  // it — the same convention the viewer stamps by. Stamps are absolute world
+  // steps: walk starts at step 2000, switches land 2 s apart.
+  CommandInterpreter interpreter(control);
+  const auto applySession = [&](uint64_t stepIndex) {
+    for (const InputEvent& event : gaitSession) {
+      if (event.stepIndex != stepIndex)
+        continue;
+      interpreter.apply(event);
+    }
+  };
+
+  constexpr int walkSteps = 4000; // 8.0 s: two seconds in each gait
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double minForwardDistance = 0.5;
+  double lowestTrunkHeight = 2.0;
+
+  for (int step = 0; step < walkSteps; ++step) {
+    applySession(world.stepIndex());
+    control.update();
+    baselineControl.update();
+    world.step();
+    baselineWorld.step();
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+  }
+
+  const double forwardDistance = world.traveledDistance() - startDistance;
+  const uint64_t switchedHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const bool passed = lowestTrunkHeight >= minTrunkHeight && forwardDistance >= minForwardDistance && switchedHash != baselineHash;
+  std::printf("gait-switch: given tripod->ripple->wave->tripod switched mid-walk, then "
+              "lowest trunk %.3f m (need >= 0.100), %.2f m forward (need >= 0.50), "
+              "state hash differs from tripod-only baseline: %s\n",
+              lowestTrunkHeight, forwardDistance, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod commanded to spin in place (stride 0, turnRate 1.5 rad/s
+// commanded), then it yaws a full 360 degrees within 30 s
+// (at the commanded rate a full turn takes ~4.2 s — a wide margin), never
+// falls (trunk >= 0.10 m, the stand gate's geometric band), and stays in
+// place (never wanders more than 0.25 m from the turn-start point — the
+// walk-5m lateral-drift allowance). Yaw is unwrapped from the trunk
+// quaternion so the full turn accumulates across the +/-pi seam. If the turn
+// math were broken the yaw would never reach 360 and the gate fails on its
+// own — no baseline leg needed.
+bool scenarioTurn360(const std::string& modelPath, uint64_t /*seed*/) {
+  World world(modelPath);
+  Control control(world);
+  control.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s stand-up transient
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+  }
+
+  control.startWalking();
+  control.gaitParameters().stride = 0.0; // spin in place: no forward stride
+  control.driveCommand().turnRate = 1.5; // rad/s, the full slider range
+
+  const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  const double startX = world.data().xpos[kSpatialDimensions * trunkBody];
+  const double startY = world.data().xpos[kSpatialDimensions * trunkBody + 1];
+
+  const auto trunkYaw = [&]() {
+    const mjtNum* quaternion = &world.data().xquat[4 * trunkBody];
+    const double qw = quaternion[0];
+    const double qx = quaternion[1];
+    const double qy = quaternion[2];
+    const double qz = quaternion[3];
+    return std::atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
+  };
+
+  constexpr int turnBudgetSteps = 15000; // 30.0 s at dt = 0.002
+  constexpr double fullTurn = 2.0 * std::numbers::pi;
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double maxDisplacement = 0.25;
+
+  double accumulatedYaw = 0.0;
+  double previousYaw = trunkYaw();
+  double lowestTrunkHeight = 2.0;
+  double worstDisplacement = 0.0;
+  int stepsTurned = 0;
+
+  for (int step = 0; step < turnBudgetSteps; ++step) {
+    control.update();
+    world.step();
+    ++stepsTurned;
+
+    const double yaw = trunkYaw();
+    double yawDelta = yaw - previousYaw;
+    if (yawDelta > std::numbers::pi)
+      yawDelta -= 2.0 * std::numbers::pi;
+    if (yawDelta < -std::numbers::pi)
+      yawDelta += 2.0 * std::numbers::pi;
+    accumulatedYaw += yawDelta;
+    previousYaw = yaw;
+
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+    const double deltaX = world.data().xpos[kSpatialDimensions * trunkBody] - startX;
+    const double deltaY = world.data().xpos[kSpatialDimensions * trunkBody + 1] - startY;
+    worstDisplacement = std::max(worstDisplacement, std::hypot(deltaX, deltaY));
+
+    if (std::abs(accumulatedYaw) >= fullTurn)
+      break;
+  }
+
+  const bool passed = std::abs(accumulatedYaw) >= fullTurn && lowestTrunkHeight >= minTrunkHeight && worstDisplacement <= maxDisplacement;
+  std::printf("turn-360: given stride 0 and turnRate 1.5 rad/s, then %.0f degrees yawed "
+              "in %.1f s (need >= 360 in <= 30.0), lowest trunk %.3f m (need >= 0.100), "
+              "worst displacement %.3f m (need <= 0.250): %s\n",
+              std::abs(accumulatedYaw) * 180.0 / std::numbers::pi, stepsTurned * world.timestep(), lowestTrunkHeight, worstDisplacement, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod walking through the full speed slider range — 0.25x for
+// 2 s, 3.0x for 2 s, 1.0x for 2 s, driven by scripted Slider events in the
+// exact format the viewer journals — then it never falls (trunk >= 0.10 m
+// every step, the stand gate's geometric band: standing 0.16 m, belly rest
+// 0.055 m), keeps moving (>= 0.5 m forward; the three segments theoretically
+// cover ~1.3 m, so 0.5 is a wide margin), the fast segment covers >= 3x the
+// slow segment's distance (the commanded speed ratio is 12x; 3x is a wide
+// floor — this leg proves speed actually modulates the walk, which survival
+// alone cannot), and the final state hash DIFFERS from a speed-1-only
+// baseline world (the false-positive leg: ignored speed events would leave
+// both worlds identical). Thresholds are geometry and commanded ratios, not
+// code outputs.
+bool scenarioSpeedRange(const std::string& modelPath, uint64_t /*seed*/) {
+  const std::vector<InputEvent> speedSession{
+      {2000, InputEvent::Type::Slider, "speed 0.25"},
+      {3000, InputEvent::Type::Slider, "speed 3.0"},
+      {4000, InputEvent::Type::Slider, "speed 1.0"},
+  };
+
+  World world(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  baselineControl.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s stand-up transient, stand-gate precedent
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    baselineWorld.step();
+  }
+
+  control.startWalking();
+  baselineControl.startWalking();
+  const double startDistance = world.traveledDistance();
+
+  // Apply each event at its effect-stamp, before the update() that consumes
+  // it — the same convention the viewer stamps by.
+  CommandInterpreter interpreter(control);
+  const auto applySession = [&](uint64_t stepIndex) {
+    for (const InputEvent& event : speedSession) {
+      if (event.stepIndex != stepIndex)
+        continue;
+      interpreter.apply(event);
+    }
+  };
+
+  constexpr int walkSteps = 3000; // 6.0 s: two seconds at each speed
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double minForwardDistance = 0.5;
+  constexpr double minFastToSlowRatio = 3.0;
+
+  double lowestTrunkHeight = 2.0;
+  double distanceAtSlowEnd = 0.0;
+  double distanceAtFastEnd = 0.0;
+
+  for (int step = 0; step < walkSteps; ++step) {
+    const uint64_t stepIndex = world.stepIndex();
+    // Snapshot segment boundaries before the boundary step's event lands.
+    if (stepIndex == 3000)
+      distanceAtSlowEnd = world.traveledDistance();
+    if (stepIndex == 4000)
+      distanceAtFastEnd = world.traveledDistance();
+    applySession(stepIndex);
+    control.update();
+    baselineControl.update();
+    world.step();
+    baselineWorld.step();
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+  }
+
+  const double forwardDistance = world.traveledDistance() - startDistance;
+  const double slowSegmentDistance = distanceAtSlowEnd - startDistance;
+  const double fastSegmentDistance = distanceAtFastEnd - distanceAtSlowEnd;
+  const uint64_t sessionHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const bool passed = lowestTrunkHeight >= minTrunkHeight && forwardDistance >= minForwardDistance && fastSegmentDistance >= minFastToSlowRatio * slowSegmentDistance &&
+                      sessionHash != baselineHash;
+  std::printf("speed-range: given speed 0.25x/3.0x/1.0x driven mid-walk, then lowest trunk %.3f m "
+              "(need >= 0.100), %.2f m forward (need >= 0.50), fast/slow distance ratio %.1f "
+              "(need >= 3.0), state hash differs from speed-1 baseline: %s\n",
+              lowestTrunkHeight, forwardDistance, fastSegmentDistance / slowSegmentDistance, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod walking, then commanded to sit mid-walk, hold, and stand
+// again (Pose events in the exact format the viewer journals), then the
+// descent is controlled (trunk >= 0.04 m every step — below the 0.055 m belly
+// rest with margin — and |trunk pitch| <= 30 degrees every step; walking
+// oscillates a few degrees, 30 is a wide tumble margin), the sit actually
+// happens (trunk <= 0.09 m throughout the sit-hold window; the sit pose
+// targets ~0.08 m, standing is 0.16 m — 0.09 sits far from both, and ignored
+// sit events would fail this leg), the pose is held with tight tracking
+// (worst joint tracking error < 0.05 rad in the sit-hold window — story #10's
+// static-hold number, checked while the pose is still; a walking robot's
+// swing legs always lag, so the number only means something at rest), the
+// stand recovers (trunk >= 0.10 m over the recovery window — the stand gate's
+// geometric band), walking resumes (>= 0.1 m forward in the final 2 s window;
+// nominal walking covers ~0.3 m — proves stand returns to the gait rather
+// than stranding the robot idle), and the final hash DIFFERS from a no-events
+// baseline. Windows start after the worst-case adoption + 500-step transition
+// so they measure settled behavior, not the transient. Thresholds are
+// geometry and story numbers, not code outputs.
+bool scenarioSitStand(const std::string& modelPath, uint64_t /*seed*/) {
+  const std::vector<InputEvent> poseSession{
+      {3000, InputEvent::Type::Pose, "sit"},
+      {5000, InputEvent::Type::Pose, "stand"},
+  };
+
+  World world(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  baselineControl.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s stand-up transient, stand-gate precedent
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    baselineWorld.step();
+  }
+
+  control.startWalking();
+  baselineControl.startWalking();
+
+  CommandInterpreter interpreter(control);
+  const auto applySession = [&](uint64_t stepIndex) {
+    for (const InputEvent& event : poseSession) {
+      if (event.stepIndex != stepIndex)
+        continue;
+      interpreter.apply(event);
+    }
+  };
+
+  constexpr int walkSteps = 5000;          // steps 2000..6999: walk, sit, hold, stand, walk
+  constexpr uint64_t sitHoldStart = 4000;  // sit at 3000: boundary <= 3333 + 500 transition < 4000
+  constexpr uint64_t sitHoldEnd = 5000;    // stand commanded at 5000
+  constexpr uint64_t recoveryStart = 6000; // stand at 5000 + 500 transition < 6000
+  constexpr double minTrunkHeight = 0.04;
+  constexpr double maxAbsPitchRadians = 30.0 * std::numbers::pi / 180.0;
+  constexpr double maxSitTrunkHeight = 0.09;
+  constexpr double maxSitHoldTrackingError = 0.05;
+  constexpr double minRecoveryTrunkHeight = 0.10;
+  constexpr double minResumeDistance = 0.1;
+
+  double lowestTrunkHeight = 2.0;
+  double worstAbsPitch = 0.0;
+  double highestSitTrunk = 0.0;
+  double worstSitHoldTracking = 0.0;
+  double lowestRecoveryTrunk = 2.0;
+  double distanceAtRecoveryStart = 0.0;
+
+  for (int step = 0; step < walkSteps; ++step) {
+    const uint64_t stepIndex = world.stepIndex();
+    if (stepIndex == recoveryStart)
+      distanceAtRecoveryStart = world.traveledDistance();
+    applySession(stepIndex);
+    control.update();
+    baselineControl.update();
+    world.step();
+    baselineWorld.step();
+
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+    worstAbsPitch = std::max(worstAbsPitch, std::abs(world.trunkPitch()));
+    if (stepIndex >= sitHoldStart && stepIndex < sitHoldEnd) {
+      highestSitTrunk = std::max(highestSitTrunk, world.trunkHeight());
+      worstSitHoldTracking = std::max(worstSitHoldTracking, world.maxJointTrackingError());
+    }
+    if (stepIndex >= recoveryStart)
+      lowestRecoveryTrunk = std::min(lowestRecoveryTrunk, world.trunkHeight());
+  }
+
+  const double resumeDistance = world.traveledDistance() - distanceAtRecoveryStart;
+  const uint64_t sessionHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const bool passed = lowestTrunkHeight >= minTrunkHeight && worstAbsPitch <= maxAbsPitchRadians && highestSitTrunk <= maxSitTrunkHeight &&
+                      worstSitHoldTracking < maxSitHoldTrackingError && lowestRecoveryTrunk >= minRecoveryTrunkHeight && resumeDistance >= minResumeDistance &&
+                      sessionHash != baselineHash;
+  std::printf("sit-stand: given sit mid-walk, hold, stand, then lowest trunk %.3f m (need >= 0.040), "
+              "worst pitch %.1f deg (need <= 30.0), sit-hold trunk %.3f m (need <= 0.090), "
+              "sit-hold tracking %.3f rad (need < 0.050), recovery trunk %.3f m (need >= 0.100), "
+              "%.2f m after stand (need >= 0.10), state hash differs from no-events baseline: %s\n",
+              lowestTrunkHeight, worstAbsPitch * 180.0 / std::numbers::pi, highestSitTrunk, worstSitHoldTracking, lowestRecoveryTrunk, resumeDistance, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given the hexapod driven through a square course in manual mode — four
+// forward legs with left turns between them, then a strafe out-and-back, a
+// reverse leg, and a final left turn at speed 2.0 (scripted DriveMode/Key/
+// Slider events in the exact format the viewer journals) — then it never
+// falls (trunk >= 0.10 m every step, the stand gate's geometric band), the
+// square actually happens (the four forward legs total >= 1.5 m; nominal
+// walking covers ~0.55 m per 2 s leg, so theory is ~2.2 m and 1.5 is a wide
+// margin; each turn yaws 60..120 degrees around the commanded 90), it returns
+// near its start (final displacement <= 1.0 m; open-loop headings and leg
+// lengths drift, a closed square is still roughly a closed square), strafing
+// works both ways (the left leg gains >= 0.10 m lateral, the right leg loses
+// >= 0.10 m; projection theory gives ~0.28 m per 2 s leg and scuffing eats
+// roughly half, so the 3 s legs clear 0.10 with room), reverse works
+// (>= 0.10 m backward), the speed-2 turn still yaws 40..130 degrees over its
+// 2.6 s window (the decoupled-turn claim: commanded is ~220 degrees over the
+// window and foot slip at double cadence costs most of it, but the turn must
+// still happen; a speed-coupled regression yaws ~330 degrees here, a
+// dead turn 0 — both outside the band), and the final hash DIFFERS
+// from a key-less manual baseline (the false-positive leg: ignored key events
+// would leave both worlds marching in place identically). Thresholds are
+// geometry and commanded values, not code outputs.
+bool scenarioSquareCourse(const std::string& modelPath, uint64_t /*seed*/) {
+  const std::vector<InputEvent> courseSession{
+      {2000, InputEvent::Type::DriveMode, "manual"}, {2100, InputEvent::Type::Key, "w press"},       {3100, InputEvent::Type::Key, "w release"},
+      {3200, InputEvent::Type::Key, "q press"},      {3850, InputEvent::Type::Key, "q release"},     {3950, InputEvent::Type::Key, "w press"},
+      {4950, InputEvent::Type::Key, "w release"},    {5050, InputEvent::Type::Key, "q press"},       {5700, InputEvent::Type::Key, "q release"},
+      {5800, InputEvent::Type::Key, "w press"},      {6800, InputEvent::Type::Key, "w release"},     {6900, InputEvent::Type::Key, "q press"},
+      {7550, InputEvent::Type::Key, "q release"},    {7650, InputEvent::Type::Key, "w press"},       {8650, InputEvent::Type::Key, "w release"},
+      {8750, InputEvent::Type::Key, "q press"},      {9400, InputEvent::Type::Key, "q release"},     {9500, InputEvent::Type::Key, "a press"},
+      {11000, InputEvent::Type::Key, "a release"},   {11100, InputEvent::Type::Key, "d press"},      {12600, InputEvent::Type::Key, "d release"},
+      {12700, InputEvent::Type::Key, "s press"},     {13450, InputEvent::Type::Key, "s release"},    {13550, InputEvent::Type::Key, "w press"},
+      {14300, InputEvent::Type::Key, "w release"},   {14400, InputEvent::Type::Slider, "speed 2.0"}, {14500, InputEvent::Type::Key, "q press"},
+      {15800, InputEvent::Type::Key, "q release"},   {15900, InputEvent::Type::Slider, "speed 1.0"},
+  };
+  // The baseline lives in manual mode with the same speed changes but no
+  // keys: it marches in place. Ignored key events would make the session
+  // world identical to it — that is what the hash leg catches.
+  const std::vector<InputEvent> baselineSession{
+      {2000, InputEvent::Type::DriveMode, "manual"},
+      {14400, InputEvent::Type::Slider, "speed 2.0"},
+      {15900, InputEvent::Type::Slider, "speed 1.0"},
+  };
+
+  World world(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  baselineControl.holdStandPose();
+
+  constexpr int standUpSteps = 2000; // 4.0 s stand-up transient, stand-gate precedent
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    baselineWorld.step();
+  }
+
+  control.startWalking();
+  baselineControl.startWalking();
+
+  const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  const auto trunkX = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody]; };
+  const auto trunkY = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody + 1]; };
+  const auto trunkYaw = [&]() {
+    const mjtNum* quaternion = &world.data().xquat[4 * trunkBody];
+    const double qw = quaternion[0];
+    const double qx = quaternion[1];
+    const double qy = quaternion[2];
+    const double qz = quaternion[3];
+    return std::atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
+  };
+
+  // Snapshots at the leg boundaries: position and unwrapped yaw, taken before
+  // the boundary step's events land (the speed-range snapshot precedent).
+  struct CourseSnapshot {
+    double x;
+    double y;
+    double yaw;
+  };
+  const std::vector<uint64_t> boundarySteps{2100, 3200, 3950, 5050, 5800, 6900, 7650, 8750, 9500, 11000, 12700, 13550, 14500, 15900};
+  std::map<uint64_t, CourseSnapshot> snapshots;
+
+  CommandInterpreter interpreter(control);
+  CommandInterpreter baselineInterpreter(baselineControl);
+  const auto applySession = [&](CommandInterpreter& sessionInterpreter, const std::vector<InputEvent>& session, uint64_t stepIndex) {
+    for (const InputEvent& event : session) {
+      if (event.stepIndex != stepIndex)
+        continue;
+      sessionInterpreter.apply(event);
+    }
+  };
+
+  constexpr int courseSteps = 15000; // steps 2000..16999: the full course
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double minForwardTotal = 1.5;
+  constexpr double minTurnYaw = 60.0 * std::numbers::pi / 180.0;
+  constexpr double maxTurnYaw = 120.0 * std::numbers::pi / 180.0;
+  constexpr double minFastTurnYaw = 40.0 * std::numbers::pi / 180.0;
+  constexpr double maxFastTurnYaw = 130.0 * std::numbers::pi / 180.0;
+  constexpr double maxClosureDisplacement = 1.0;
+  constexpr double minStrafeDisplacement = 0.10;
+  constexpr double minReverseDisplacement = 0.10;
+
+  double lowestTrunkHeight = 2.0;
+  double accumulatedYaw = 0.0;
+  double previousYaw = trunkYaw();
+
+  for (int step = 0; step < courseSteps; ++step) {
+    const uint64_t stepIndex = world.stepIndex();
+
+    const double yaw = trunkYaw();
+    double yawDelta = yaw - previousYaw;
+    if (yawDelta > std::numbers::pi)
+      yawDelta -= 2.0 * std::numbers::pi;
+    if (yawDelta < -std::numbers::pi)
+      yawDelta += 2.0 * std::numbers::pi;
+    accumulatedYaw += yawDelta;
+    previousYaw = yaw;
+
+    if (std::find(boundarySteps.begin(), boundarySteps.end(), stepIndex) != boundarySteps.end())
+      snapshots[stepIndex] = CourseSnapshot{trunkX(), trunkY(), accumulatedYaw};
+
+    applySession(interpreter, courseSession, stepIndex);
+    applySession(baselineInterpreter, baselineSession, stepIndex);
+    control.update();
+    baselineControl.update();
+    world.step();
+    baselineWorld.step();
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+  }
+
+  const auto legDistance = [&](uint64_t fromStep, uint64_t toStep) { return std::hypot(snapshots[toStep].x - snapshots[fromStep].x, snapshots[toStep].y - snapshots[fromStep].y); };
+  const auto turnYaw = [&](uint64_t fromStep, uint64_t toStep) { return snapshots[toStep].yaw - snapshots[fromStep].yaw; };
+  const auto yawInBand = [&](double yaw) { return yaw >= minTurnYaw && yaw <= maxTurnYaw; };
+  const auto fastYawInBand = [&](double yaw) { return yaw >= minFastTurnYaw && yaw <= maxFastTurnYaw; };
+
+  const double forwardTotal = legDistance(2100, 3200) + legDistance(3950, 5050) + legDistance(5800, 6900) + legDistance(7650, 8750);
+  const double turn1Yaw = turnYaw(3200, 3950);
+  const double turn2Yaw = turnYaw(5050, 5800);
+  const double turn3Yaw = turnYaw(6900, 7650);
+  const double turn4Yaw = turnYaw(8750, 9500);
+  const double strafeLeftDisplacement = snapshots[11000].y - snapshots[9500].y;
+  const double strafeRightDisplacement = snapshots[12700].y - snapshots[11000].y;
+  const double reverseDisplacement = snapshots[12700].x - snapshots[13550].x;
+  const double fastTurnYaw = turnYaw(14500, 15900);
+  const double closureDisplacement = std::hypot(trunkX() - snapshots[2100].x, trunkY() - snapshots[2100].y);
+
+  const uint64_t sessionHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const bool passed = lowestTrunkHeight >= minTrunkHeight && forwardTotal >= minForwardTotal && yawInBand(turn1Yaw) && yawInBand(turn2Yaw) && yawInBand(turn3Yaw) &&
+                      yawInBand(turn4Yaw) && closureDisplacement <= maxClosureDisplacement && strafeLeftDisplacement >= minStrafeDisplacement &&
+                      strafeRightDisplacement <= -minStrafeDisplacement && reverseDisplacement >= minReverseDisplacement && fastYawInBand(fastTurnYaw) &&
+                      sessionHash != baselineHash;
+  std::printf("square-course: given a manual-mode square driven by scripted keys, then lowest trunk %.3f m (need >= 0.100), "
+              "%.2f m across four forward legs (need >= 1.50), turns %.0f/%.0f/%.0f/%.0f deg (each need 60..120), "
+              "closure %.2f m (need <= 1.00), strafe %+.2f/%+.2f m (need >= +0.10 / <= -0.10), "
+              "reverse %.2f m (need >= 0.10), speed-2 turn %.0f deg (need 40..130), "
+              "state hash differs from key-less manual baseline: %s\n",
+              lowestTrunkHeight, forwardTotal, turn1Yaw * 180.0 / std::numbers::pi, turn2Yaw * 180.0 / std::numbers::pi, turn3Yaw * 180.0 / std::numbers::pi,
+              turn4Yaw * 180.0 / std::numbers::pi, closureDisplacement, strafeLeftDisplacement, strafeRightDisplacement, reverseDisplacement,
+              fastTurnYaw * 180.0 / std::numbers::pi, passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Given two identical walking hexapods commanded to dance through the same
+// journaled start event, then their full performances are bit-identical, last
+// at least 20 simulated seconds, and differ from a no-dance baseline. The
+// choreography produces a measurable bob, turns in both directions, and a
+// forward strut without the trunk approaching its 0.055 m resting height.
+// Natural completion and an early stop both restore the pre-dance parameter
+// surface; invalid starting states and interrupting commands follow the
+// command lifecycle rather than leaving a frozen performance active.
+bool scenarioDance(const std::string& modelPath, uint64_t /*seed*/) {
+  const InputEvent danceStart{2000, InputEvent::Type::Dance, "start"};
+
+  World world(modelPath);
+  World replayWorld(modelPath);
+  World baselineWorld(modelPath);
+  Control control(world);
+  Control replayControl(replayWorld);
+  Control baselineControl(baselineWorld);
+  control.holdStandPose();
+  replayControl.holdStandPose();
+  baselineControl.holdStandPose();
+
+  CommandInterpreter controlInterpreter(control);
+  CommandInterpreter replayInterpreter(replayControl);
+
+  constexpr int standUpSteps = 2000;
+  for (int step = 0; step < standUpSteps; ++step) {
+    world.step();
+    replayWorld.step();
+    baselineWorld.step();
+  }
+
+  const auto setPreDanceParameters = [](Control& sessionControl) {
+    GaitParameters& parameters = sessionControl.gaitParameters();
+    parameters.frequency = 1.2;
+    parameters.stride = 0.08;
+    parameters.stanceHeight = 0.15;
+    parameters.speed = 1.1;
+    parameters.levelingStrength = 0.0;
+    DriveCommand& command = sessionControl.driveCommand();
+    command.turnRate = 0.0;
+    command.gait = DriveCommand::Gait::Tripod;
+  };
+  setPreDanceParameters(control);
+  setPreDanceParameters(replayControl);
+  setPreDanceParameters(baselineControl);
+  control.startWalking();
+  replayControl.startWalking();
+  baselineControl.startWalking();
+
+  const int trunkBody = mj_name2id(&world.model(), mjOBJ_BODY, "trunk");
+  const auto trunkX = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody]; };
+  const auto trunkY = [&]() { return world.data().xpos[kSpatialDimensions * trunkBody + 1]; };
+  const auto trunkYaw = [&]() {
+    const mjtNum* quaternion = &world.data().xquat[4 * trunkBody];
+    const double qw = quaternion[0];
+    const double qx = quaternion[1];
+    const double qy = quaternion[2];
+    const double qz = quaternion[3];
+    return std::atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
+  };
+
+  struct DanceSnapshot {
+    double x;
+    double y;
+    double yaw;
+  };
+  const std::vector<uint64_t> boundarySteps{4000, 5200, 6000, 7200, 10000, 11000};
+  std::map<uint64_t, DanceSnapshot> snapshots;
+
+  constexpr int danceBudgetSteps = 20000;
+  constexpr int minimumDanceSteps = 10000;
+  constexpr double minTrunkHeight = 0.10;
+  constexpr double minBobRange = 0.02;
+  constexpr double minTurnYaw = 10.0 * std::numbers::pi / 180.0;
+  constexpr double minStrutDistance = 0.10;
+
+  double accumulatedYaw = 0.0;
+  double previousYaw = trunkYaw();
+  double lowestTrunkHeight = 2.0;
+  double lowestBobHeight = 2.0;
+  double highestBobHeight = 0.0;
+  int danceSteps = 0;
+  bool levelingStrengthPreservedDuringDance = true;
+
+  for (int step = 0; step < danceBudgetSteps; ++step) {
+    const uint64_t stepIndex = world.stepIndex();
+    if (stepIndex == danceStart.stepIndex) {
+      controlInterpreter.apply(danceStart);
+      replayInterpreter.apply(danceStart);
+    }
+    if (control.isDancing())
+      ++danceSteps;
+
+    const double yaw = trunkYaw();
+    double yawDelta = yaw - previousYaw;
+    if (yawDelta > std::numbers::pi)
+      yawDelta -= 2.0 * std::numbers::pi;
+    if (yawDelta < -std::numbers::pi)
+      yawDelta += 2.0 * std::numbers::pi;
+    accumulatedYaw += yawDelta;
+    previousYaw = yaw;
+
+    if (std::find(boundarySteps.begin(), boundarySteps.end(), stepIndex) != boundarySteps.end())
+      snapshots[stepIndex] = DanceSnapshot{trunkX(), trunkY(), accumulatedYaw};
+
+    control.update();
+    replayControl.update();
+    baselineControl.update();
+    if (control.isDancing())
+      levelingStrengthPreservedDuringDance = levelingStrengthPreservedDuringDance && control.gaitParameters().levelingStrength == 0.0;
+    world.step();
+    replayWorld.step();
+    baselineWorld.step();
+
+    lowestTrunkHeight = std::min(lowestTrunkHeight, world.trunkHeight());
+    if (stepIndex >= 2000 && stepIndex < 3400) {
+      lowestBobHeight = std::min(lowestBobHeight, world.trunkHeight());
+      highestBobHeight = std::max(highestBobHeight, world.trunkHeight());
+    }
+
+    if (verification::hashState(world.model(), world.data()) != verification::hashState(replayWorld.model(), replayWorld.data())) {
+      std::printf("dance: FAIL - replay state streams diverged at step %llu\n", static_cast<unsigned long long>(stepIndex));
+      return false;
+    }
+  }
+
+  const double bobRange = highestBobHeight - lowestBobHeight;
+  const double clockwiseYaw = snapshots[5200].yaw - snapshots[4000].yaw;
+  const double counterclockwiseYaw = snapshots[7200].yaw - snapshots[6000].yaw;
+  const double strutDistance = std::hypot(snapshots[11000].x - snapshots[10000].x, snapshots[11000].y - snapshots[10000].y);
+  const uint64_t danceHash = verification::hashState(world.model(), world.data());
+  const uint64_t baselineHash = verification::hashState(baselineWorld.model(), baselineWorld.data());
+
+  const auto hasRestoredPreDanceParameters = [&]() {
+    const GaitParameters& parameters = control.gaitParameters();
+    const DriveCommand& command = control.driveCommand();
+    return parameters.frequency == 1.2 && parameters.stride == 0.08 && parameters.stanceHeight == 0.15 && parameters.speed == 1.1 && command.turnRate == 0.0 &&
+           command.gait == DriveCommand::Gait::Tripod && parameters.levelingStrength == 0.0;
+  };
+  const bool completedNaturally = !control.isDancing() && danceSteps >= minimumDanceSteps && hasRestoredPreDanceParameters();
+
+  control.startDance();
+  for (int step = 0; step < 10; ++step) {
+    control.update();
+    world.step();
+  }
+  control.stopDance();
+  const bool earlyStopRestored = !control.isDancing() && hasRestoredPreDanceParameters();
+
+  control.useManualDriveMode();
+  control.startDance();
+  const bool manualStartRejected = !control.isDancing();
+
+  control.useAutomaticDriveMode();
+  control.startDance();
+  control.sit();
+  const bool poseInterruptedDance = !control.isDancing();
+  control.startDance();
+  const bool sitStartRejected = !control.isDancing();
+  control.stand();
+
+  control.startDance();
+  control.useManualDriveMode();
+  const bool driveModeInterruptedDance = !control.isDancing();
+
+  control.useAutomaticDriveMode();
+  control.startDance();
+  control.resetGaitParameters();
+  const bool resetInterruptedDance = !control.isDancing();
+
+  const bool passed = completedNaturally && earlyStopRestored && levelingStrengthPreservedDuringDance && manualStartRejected && sitStartRejected && poseInterruptedDance &&
+                      driveModeInterruptedDance && resetInterruptedDance && lowestTrunkHeight >= minTrunkHeight && bobRange >= minBobRange && clockwiseYaw <= -minTurnYaw &&
+                      counterclockwiseYaw >= minTurnYaw && strutDistance >= minStrutDistance && danceHash != baselineHash;
+  std::printf("dance: given a journaled performance, then %d steps (need >= 10000), lowest trunk %.3f m (need >= 0.100), "
+              "bob %.3f m (need >= 0.020), turns %+.0f/%+.0f deg (need <= -10 / >= +10), strut %.2f m (need >= 0.10), "
+              "natural/early restore %s/%s, leveling preserved %s, manual/sit rejection %s/%s, pose/drive/reset interruption %s/%s/%s, "
+              "bit-exact replay and different baseline hash: %s\n",
+              danceSteps, lowestTrunkHeight, bobRange, clockwiseYaw * 180.0 / std::numbers::pi, counterclockwiseYaw * 180.0 / std::numbers::pi, strutDistance,
+              completedNaturally ? "yes" : "no", earlyStopRestored ? "yes" : "no", levelingStrengthPreservedDuringDance ? "yes" : "no", manualStartRejected ? "yes" : "no",
+              sitStartRejected ? "yes" : "no", poseInterruptedDance ? "yes" : "no", driveModeInterruptedDance ? "yes" : "no", resetInterruptedDance ? "yes" : "no",
+              passed ? "PASS" : "FAIL");
+  return passed;
+}
+
+// Self-registration: this initializer runs at startup, before main.
+const bool registered = [] {
+  verification::registerScenario("determinism", &scenarioDeterminism);
+  verification::registerScenario("stand", &scenarioStand);
+  verification::registerScenario("sanity", &scenarioSanity);
+  verification::registerScenario("walk-5m", &scenarioWalk5m);
+  verification::registerScenario("throughput", &scenarioThroughput);
+  verification::registerScenario("slider-determinism", &scenarioSliderDeterminism);
+  verification::registerScenario("gait-switch", &scenarioGaitSwitch);
+  verification::registerScenario("turn-360", &scenarioTurn360);
+  verification::registerScenario("speed-range", &scenarioSpeedRange);
+  verification::registerScenario("sit-stand", &scenarioSitStand);
+  verification::registerScenario("square-course", &scenarioSquareCourse);
+  verification::registerScenario("dance", &scenarioDance);
+  return true;
+}();
+
+} // namespace
