@@ -37,7 +37,7 @@ private:
   double previousCursorX_ = 0.0;
   double previousCursorY_ = 0.0;
 
-  bool controlDown_ = 0.0;
-  bool wasControlDown_ = 0.0;
+  bool controlDown_ = false;
+  bool wasControlDown_ = false;
   double scrollDelta_ = 0.0;
 };

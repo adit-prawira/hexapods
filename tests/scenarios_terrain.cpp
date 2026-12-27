@@ -110,8 +110,8 @@ bool scenarioPerturb(const std::string& modelPath, uint64_t /*seed*/) {
       CommandInterpreter::applyPerturbation(secondPerturbation, event);
     }
 
-    firstWorld.applyPertubationForce(firstPerturbation);
-    secondWorld.applyPertubationForce(secondPerturbation);
+    firstWorld.applyPerturbationForce(firstPerturbation);
+    secondWorld.applyPerturbationForce(secondPerturbation);
     firstWorld.step();
     secondWorld.step();
     baselineWorld.step();
@@ -408,7 +408,7 @@ void applyTrunkPerturbation(World& world) {
   perturbation.localmass = world.model().body_mass[trunkBodyId];
   for (int axis = 0; axis < kSpatialDimensions; ++axis)
     perturbation.refselpos[axis] = world.data().xpos[kSpatialDimensions * trunkBodyId + axis];
-  world.applyPertubationForce(perturbation);
+  world.applyPerturbationForce(perturbation);
 }
 
 // Given a dirty walking epoch followed by repeated terrain selections, then

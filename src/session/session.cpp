@@ -4,7 +4,7 @@ Session::Session(World& world, Control& control, Clock& clock, Journal& journal)
 
 void Session::step(const mjvPerturb& perturbation) {
   control_.update();
-  world_.applyPertubationForce(perturbation);
+  world_.applyPerturbationForce(perturbation);
   world_.step();
 }
 

@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
 
     journal.open(journalPath, modelPath, world.terrain().dependencies(), world.timestep(), seed);
 
-    world.disabledActuation();
+    world.disableActuation();
     journal.append({0, InputEvent::Type::Toggle, "Actuator OFF"});
 
     Viewer viewer(world, clock, journal, control, terrainSwitch);

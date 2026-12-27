@@ -81,7 +81,7 @@ void Perturbation::move() {
 }
 
 void Perturbation::stop() {
-  if (!perturb_.active | perturb_.active2)
+  if (!perturb_.active || perturb_.active2)
     return;
 
   journal("stop");

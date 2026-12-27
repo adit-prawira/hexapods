@@ -104,7 +104,7 @@ bool scenarioSanity(const std::string& modelPath, uint64_t /*seed*/) {
   World world(modelPath);
   Control control(world);
   control.holdStandPose(); // targets parked; the breaker stays open
-  world.disabledActuation();
+  world.disableActuation();
 
   constexpr int collapseSteps = 1500; // 3.0 s of pure gravity and contact
   for (int step = 0; step < collapseSteps; ++step) {
