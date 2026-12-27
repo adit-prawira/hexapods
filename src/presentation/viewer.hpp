@@ -3,8 +3,10 @@
 #include "events/command_interpreter.hpp"
 #include "events/journal.hpp"
 #include "presentation/camera.hpp"
+#include "presentation/hud.hpp"
 #include "presentation/keyboard.hpp"
 #include "presentation/mouse.hpp"
+#include "presentation/perturbation.hpp"
 
 #include "session/clock.hpp"
 #include "session/session.hpp"
@@ -12,6 +14,7 @@
 #include "world/world.hpp"
 #include <GLFW/glfw3.h>
 #include <cstdint>
+#include <memory>
 #include <mujoco/mujoco.h>
 
 struct WindowState;
@@ -36,32 +39,11 @@ private:
   void handleActuatorCommand();
   void handleTeleopKeys();
 
-  void commandGait(DriveCommand::Gait gait);
-  void switchPose();
-
-  void updatePerturbation();
-  void startPerturbation();
-  void movePerturbation();
-  void stopPerturbation();
-  void journalPerturbation(const char* action);
-
   void updateCamera();
-
-  void toggleDriveMode();
-  void toggleActuator();
 
   void stepWorld(double frameSeconds);
 
   void draw();
-  void drawHud();
-  void drawStatistics();
-  void drawActuatorToggle();
-  void drawParametersSliders();
-  void drawGaitSelector();
-  void drawPoseButtons();
-  void drawDriveModeButton();
-  void drawTerrainPicker();
-
   void refreshModelResources();
 
   World& world_;
@@ -74,9 +56,10 @@ private:
   Camera camera_;
   Keyboard keyboard_;
   std::unique_ptr<Mouse> mouse_;
+  std::unique_ptr<Perturbation> perturbation_;
+  std::unique_ptr<Hud> hud_;
   GLFWwindow* window_ = nullptr;
   mjvOption option_{};
-  mjvPerturb perturb_{};
   mjvScene scene_{};
   mjrContext context_{};
 

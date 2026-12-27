@@ -7,7 +7,6 @@
 #include "imgui_impl_opengl2.h"
 #include "mujoco/mujoco.h"
 #include "session/terrain_switch.hpp"
-#include "world/terrain_catalog.hpp"
 #include "world/world.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -21,11 +20,10 @@ void onGlfwError(int code, const char* description) { std::fprintf(stderr, "glfw
 
 constexpr std::initializer_list<int> kRegisteredKeys = {GLFW_KEY_SPACE, GLFW_KEY_R, GLFW_KEY_G, GLFW_KEY_O, GLFW_KEY_M, GLFW_KEY_W,
                                                         GLFW_KEY_A,     GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E, GLFW_KEY_T};
-constexpr std::initializer_list<int> kManeuverKeys = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, GLFW_KEY_Q, GLFW_KEY_E};
 } // namespace
 
 Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control, TerrainSwitch& terrainSwitch)
-    : world_(world), clock_(clock), journal_(journal), control_(control), terrainSwitch_(terrainSwitch), interpreter_(control), session_(world, control, clock, journal) {
+    : world_(world), clock_(clock), terrainSwitch_(terrainSwitch), journal_(journal), control_(control), interpreter_(control), session_(world, control, clock, journal) {
   glfwSetErrorCallback(onGlfwError);
   if (!glfwInit())
     throw std::runtime_error("glfwInit failed");
@@ -42,13 +40,15 @@ Viewer::Viewer(World& world, Clock& clock, Journal& journal, Control& control, T
   mouse_ = std::make_unique<Mouse>(window_);
 
   mjv_defaultOption(&option_);
-  mjv_defaultPerturb(&perturb_);
   mjv_defaultScene(&scene_);
   mjv_makeScene(&world_.model(), &scene_, 2000);
   mjr_defaultContext(&context_);
   mjr_makeContext(&world_.model(), &context_, 150);
 
   camera_.frameModel(world.model());
+
+  perturbation_ = std::make_unique<Perturbation>(world_, *mouse_, journal_, window_, option_, scene_);
+  hud_ = std::make_unique<Hud>(world_, control_, journal_, interpreter_, terrainSwitch_, keyboard_, [this]() { refreshModelResources(); });
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -89,7 +89,7 @@ uint64_t Viewer::run() {
     handleDanceCommand();
     handleTeleopKeys();
 
-    updatePerturbation();
+    perturbation_->update();
     updateCamera();
 
     const double now = glfwGetTime();
@@ -97,7 +97,7 @@ uint64_t Viewer::run() {
 
     lastFrameTime = now;
     stepWorld(frameSeconds);
-    drawHud();
+    hud_->draw();
     ImGui::Render();
     draw();
   }
@@ -112,7 +112,7 @@ void Viewer::handlePauseCommand() {
 
 void Viewer::handleResetCommand() {
   if (keyboard_.justPressed(GLFW_KEY_R)) {
-    stopPerturbation();
+    perturbation_->stop();
     session_.resetEpoch();
   }
 }
@@ -121,23 +121,23 @@ void Viewer::handleSwitchGaitCommand() {
   if (keyboard_.justPressed(GLFW_KEY_G)) {
     control_.stopDance();
     DriveCommand& command = control_.driveCommand();
-    commandGait(static_cast<DriveCommand::Gait>((static_cast<int>(command.gait) + 1) % 3));
+    hud_->commandGait(static_cast<DriveCommand::Gait>((static_cast<int>(command.gait) + 1) % 3));
   }
 }
 
 void Viewer::handleSwitchPoseCommand() {
   if (keyboard_.justPressed(GLFW_KEY_O))
-    switchPose();
+    hud_->switchPose();
 }
 
 void Viewer::handleSwitchDriveModeCommand() {
   if (keyboard_.justPressed(GLFW_KEY_M))
-    toggleDriveMode();
+    hud_->toggleDriveMode();
 }
 
 void Viewer::handleActuatorCommand() {
   if (keyboard_.justPressed(GLFW_KEY_T))
-    toggleActuator();
+    hud_->toggleActuator();
 }
 
 void Viewer::handleDanceCommand() {
@@ -151,24 +151,6 @@ void Viewer::handleDanceCommand() {
   // performance actually began. A stop always takes effect.
   if (wasDancing || control_.isDancing())
     journal_.append(event);
-}
-
-void Viewer::toggleDriveMode() {
-  const InputEvent event{world_.stepIndex(), InputEvent::Type::DriveMode, control_.isAutomatic() ? "manual" : "automatic"};
-  journal_.append(event);
-  interpreter_.apply(event);
-
-  keyboard_.reset(kManeuverKeys);
-}
-
-void Viewer::toggleActuator() {
-  const bool isActuatorEnabled = world_.isActuationEnabled();
-  if (isActuatorEnabled)
-    world_.disabledActuation();
-  else
-    world_.enableActuation();
-  std::string label = isActuatorEnabled ? "Actuator OFF" : "Actuator ON";
-  journal_.append({world_.stepIndex(), InputEvent::Type::Toggle, label});
 }
 
 void Viewer::handleTeleopKeys() {
@@ -194,103 +176,6 @@ void Viewer::handleTeleopKeys() {
   keyEdge(GLFW_KEY_E, "e");
 }
 
-void Viewer::commandGait(DriveCommand::Gait gait) {
-  const InputEvent event{world_.stepIndex(), InputEvent::Type::Gait, CommandInterpreter::gaitToken(gait)};
-  journal_.append(event);
-  interpreter_.apply(event);
-}
-
-void Viewer::switchPose() {
-  const InputEvent event{world_.stepIndex(), InputEvent::Type::Pose, control_.isSitCommanded() ? "stand" : "sit"};
-  journal_.append(event);
-  interpreter_.apply(event);
-}
-
-void Viewer::updatePerturbation() {
-  if (ImGui::GetIO().WantCaptureMouse) {
-    stopPerturbation();
-    return;
-  }
-
-  const bool isLeftClickDown = mouse_->isDown(GLFW_MOUSE_BUTTON_LEFT);
-  const bool grabButtonDown = mouse_->isControlDown() && isLeftClickDown;
-
-  const bool wasLeftClickDown = mouse_->wasDown(GLFW_MOUSE_BUTTON_LEFT);
-  const bool wasGrabButtonDown = mouse_->wasControlDown() && wasLeftClickDown;
-
-  if (grabButtonDown && !wasGrabButtonDown)
-    startPerturbation();
-
-  if (!perturb_.active)
-    return;
-
-  if (!grabButtonDown)
-    stopPerturbation();
-  else
-    movePerturbation();
-}
-
-void Viewer::startPerturbation() {
-  int windowWidth = 0;
-  int windowHeight = 0;
-
-  glfwGetWindowSize(window_, &windowWidth, &windowHeight);
-
-  const bool isWindowSizeBelowMinimum = windowWidth <= 0 || windowHeight <= 0;
-  if (isWindowSizeBelowMinimum)
-    return;
-
-  mjtNum selectedPoint[kSpatialDimensions] = {};
-  int geometryId = -1;
-  int flexId = -1;
-  int skinId = -1;
-  const int bodyId = mjv_select(&world_.model(), &world_.data(), &option_, static_cast<mjtNum>(windowWidth) / windowHeight, mouse_->x() / windowWidth,
-                                1 - mouse_->y() / windowHeight, &scene_, selectedPoint, &geometryId, &flexId, &skinId);
-
-  perturb_.select = bodyId > 0 ? bodyId : 0;
-  perturb_.flexselect = bodyId > 0 ? flexId : -1;
-  perturb_.skinselect = bodyId > 0 ? skinId : -1;
-
-  if (bodyId <= 0)
-    return;
-  mjtNum selectionOffset[kSpatialDimensions] = {};
-  mju_sub3(selectionOffset, selectedPoint, world_.data().xpos + kSpatialDimensions * bodyId);
-  mju_mulMatTVec(perturb_.localpos, world_.data().xmat + kSpatialDimensions * kSpatialDimensions * bodyId, selectionOffset, kSpatialDimensions, kSpatialDimensions);
-  mjv_initPerturb(&world_.model(), &world_.renderData(), &scene_, &perturb_);
-  perturb_.active = mjPERT_TRANSLATE;
-  journalPerturbation("start");
-}
-
-void Viewer::movePerturbation() {
-  if (mouse_->dragX() == 0.0 && mouse_->dragY() == 0.0)
-    return;
-  int windowWidth = 0;
-  int windowHeight = 0;
-
-  glfwGetWindowSize(window_, &windowWidth, &windowHeight);
-
-  if (windowHeight <= 0)
-    return;
-
-  mjv_movePerturb(&world_.model(), &world_.data(), mjMOUSE_MOVE_V, mouse_->dragX() / windowHeight, mouse_->dragY() / windowHeight, &scene_, &perturb_);
-
-  journalPerturbation("move");
-}
-
-void Viewer::stopPerturbation() {
-  if (!perturb_.active | perturb_.active2)
-    return;
-
-  journalPerturbation("stop");
-  perturb_.active = 0;
-  perturb_.active2 = 0;
-}
-
-void Viewer::journalPerturbation(const char* action) {
-  journal_.append(
-      {world_.stepIndex(), InputEvent::Type::Perturb, CommandInterpreter::perturbationPayload(action, perturb_.select, perturb_.localpos, perturb_.localmass, perturb_.refselpos)});
-}
-
 void Viewer::updateCamera() {
   if (ImGui::GetIO().WantCaptureMouse) {
     mouse_->clearScrollDelta();
@@ -303,7 +188,7 @@ void Viewer::updateCamera() {
   const bool wasLeftClickDown = mouse_->wasDown(GLFW_MOUSE_BUTTON_LEFT);
   const bool wasGrabButtonDown = mouse_->wasControlDown() && wasLeftClickDown;
 
-  if (perturb_.active || grabButtonDown || wasGrabButtonDown) {
+  if (perturbation_->state().active || grabButtonDown || wasGrabButtonDown) {
     mouse_->clearScrollDelta();
     return;
   }
@@ -328,161 +213,24 @@ void Viewer::updateCamera() {
   }
 };
 
-void Viewer::stepWorld(double frameSeconds) { totalSteps_ += session_.advance(frameSeconds, perturb_); }
+void Viewer::stepWorld(double frameSeconds) { totalSteps_ += session_.advance(frameSeconds, perturbation_->state()); }
 
 void Viewer::draw() {
   int frameBufferWidth = 0;
   int frameBufferHeight = 0;
 
   glfwGetFramebufferSize(window_, &frameBufferWidth, &frameBufferHeight);
-  mjv_updateScene(&world_.model(), &world_.renderData(), &option_, &perturb_, &camera_.state(), mjCAT_ALL, &scene_);
+  mjv_updateScene(&world_.model(), &world_.renderData(), &option_, &perturbation_->state(), &camera_.state(), mjCAT_ALL, &scene_);
   mjr_render(mjrRect{0, 0, frameBufferWidth, frameBufferHeight}, &scene_, &context_);
   ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
   glfwSwapBuffers(window_);
-}
-
-void Viewer::drawHud() {
-  ImGui::SetNextWindowPos(ImVec2(14.0f, 14.0f), ImGuiCond_Once);
-  ImGui::SetNextWindowBgAlpha(0.85f);
-  ImGui::Begin("hexapods", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-
-  drawStatistics();
-  drawTerrainPicker();
-  drawActuatorToggle();
-  drawParametersSliders();
-  drawGaitSelector();
-  drawPoseButtons();
-  drawDriveModeButton();
-
-  ImGui::End();
-}
-
-void Viewer::drawStatistics() {
-  const ImGuiIO& io = ImGui::GetIO();
-  constexpr double kRadiansToDegree = 180 / M_PI;
-
-  ImGui::Text("fps %.0f", io.Framerate);
-  ImGui::Text("steps %llu", static_cast<unsigned long long>(world_.stepIndex()));
-  ImGui::Text("tracking error: %.3f rad", world_.maxJointTrackingError());
-  ImGui::Text("trunk pitch: %+.1f deg", world_.trunkPitch() * kRadiansToDegree);
-  ImGui::Text("trunk height: %.3f", world_.trunkHeight());
-  ImGui::Text("distance: %.2f m", world_.traveledDistance());
-}
-
-void Viewer::drawTerrainPicker() {
-  const char* currentLabel = terrain_catalog::nameForPath(world_.terrain().modelPath());
-
-  if (!ImGui::BeginCombo("Terrain", currentLabel))
-    return;
-
-  for (const terrain_catalog::Scene& scene : terrain_catalog::kScenes) {
-    const bool isSelected = world_.terrain().modelPath() == scene.path;
-    if (!ImGui::Selectable(scene.name, isSelected) || isSelected)
-      continue;
-
-    try {
-      terrainSwitch_.select(scene.path);
-      refreshModelResources();
-      keyboard_.reset(kManeuverKeys);
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "terrain switch failed: %s\n", error.what());
-    }
-  }
-
-  ImGui::EndCombo();
-}
-
-void Viewer::drawActuatorToggle() {
-  const std::string label = world_.isActuationEnabled() ? "Actuator: ON (T)" : "Actuator: OFF (T)";
-  if (ImGui::Button(label.c_str()))
-    toggleActuator();
-}
-
-void Viewer::drawParametersSliders() {
-  GaitParameters& parameters = control_.gaitParameters();
-  const auto slider = [&](const char* name, const char* key, double& parameter, float minimum, float maximum, const char* format) {
-    float value = static_cast<float>(parameter);
-    if (ImGui::SliderFloat(name, &value, minimum, maximum, format)) {
-      const InputEvent event{world_.stepIndex(), InputEvent::Type::Slider, std::string(key) + " " + std::to_string(value)};
-      journal_.append(event);
-      interpreter_.apply(event);
-    };
-  };
-  slider("Frequency", "frequency", parameters.frequency, 0.5f, 3.0f, "%.2f Hz");
-  slider("Stride", "stride", parameters.stride, 0.0f, 0.17f, "%.3f m");
-  slider("Stance Height", "stanceHeight", parameters.stanceHeight, 0.10f, 0.17f, "%.3f m");
-  slider("Leveling Strength", "levelingStrength", parameters.levelingStrength, 0.0f, 2.0f, "%.2fx");
-
-  const bool isManual = control_.isManual();
-
-  if (isManual)
-    ImGui::BeginDisabled();
-
-  slider("Turn Rate", "turnRate", control_.driveCommand().turnRate, -1.5f, 1.5f, "%.2f rad/s");
-
-  if (isManual)
-    ImGui::EndDisabled();
-
-  slider("Speed", "speed", parameters.speed, 0.25f, 3.0f, "%.2fx");
-}
-
-void Viewer::drawGaitSelector() {
-  DriveCommand& command = control_.driveCommand();
-  const auto gaitButton = [&](const char* label, DriveCommand::Gait gait) {
-    const bool isActive = command.gait == gait;
-    if (isActive)
-      ImGui::BeginDisabled();
-    if (ImGui::Button(label)) {
-      commandGait(gait);
-    }
-
-    if (isActive)
-      ImGui::EndDisabled();
-  };
-
-  gaitButton("Tripod", DriveCommand::Gait::Tripod);
-  ImGui::SameLine();
-
-  gaitButton("Ripple", DriveCommand::Gait::Ripple);
-  ImGui::SameLine();
-
-  gaitButton("Wave", DriveCommand::Gait::Wave);
-}
-
-void Viewer::drawPoseButtons() {
-  const bool sitCommanded = control_.isSitCommanded();
-  if (sitCommanded)
-    ImGui::BeginDisabled();
-
-  if (ImGui::Button("Sit"))
-    switchPose();
-
-  if (sitCommanded)
-    ImGui::EndDisabled();
-
-  ImGui::SameLine();
-
-  if (!sitCommanded)
-    ImGui::BeginDisabled();
-
-  if (ImGui::Button("Stand"))
-    switchPose();
-
-  if (!sitCommanded)
-    ImGui::EndDisabled();
-}
-
-void Viewer::drawDriveModeButton() {
-  const std::string label = control_.isManual() ? "Mode: Manual (M)" : "Mode: Automatic (M)";
-  if (ImGui::Button(label.c_str()))
-    toggleDriveMode();
 }
 
 void Viewer::refreshModelResources() {
   mjr_freeContext(&context_);
   mjv_freeScene(&scene_);
 
-  mjv_defaultPerturb(&perturb_);
+  perturbation_->reset();
   mjv_defaultScene(&scene_);
   mjv_makeScene(&world_.model(), &scene_, 2000);
   mjr_defaultContext(&context_);
