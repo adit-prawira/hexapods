@@ -10,3 +10,4 @@ imgui.ini
 *.md
 !README.md
 !DOMAIN-MODELLING.md
+!APP_MAP.md
