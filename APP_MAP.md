@@ -1,5 +1,5 @@
 # APP_MAP — hexapods
-<!-- stamp: 2026-12-27 @ 1bf5603 -->
+<!-- stamp: 2026-12-27 @ 10e29b3 -->
 
 C++20 MuJoCo hexapod robotics playground (macOS arm64): MJCF XML body, hand-written C++ brain, one binary with two front-ends — glfw viewer and headless scenario gates. Entry point: `src/main.cpp`. Domain boundaries and language: `DOMAIN-MODELLING.md`.
 
@@ -9,13 +9,13 @@ C++20 MuJoCo hexapod robotics playground (macOS arm64): MJCF XML body, hand-writ
 - Add/modify a scenario gate → `tests/scenarios_<domain>.cpp` + `Makefile` `test` target; harness API in `src/verification/scenario.hpp`
 - Gait trajectories, phase, gait switching → `src/control/gait_engine.*`
 - Stance anchoring / body leveling on terrain → `src/control/stance_controller.*`
-- IK / workspace feasibility → `src/control/leg_ik.*` (pure math); limits/geometry binding in `leg_model.*`
-- Sit/stand transitions → `src/control/pose_machine.*`; dance choreography → `dance.*`
+- IK / workspace feasibility → `src/control/leg_ik.*` (pure math); limits/geometry binding in `src/control/leg_model.*`
+- Sit/stand transitions → `src/control/pose_machine.*`; dance choreography → `src/control/dance.*`
 - Add a terrain scene → `models/*.xml` + `src/world/terrain_catalog.hpp` + `tests/scenarios_terrain.cpp`
 - Change robot morphology → `models/hexapod_robot.xml` (never C++)
-- Journal/replay event vocabulary → `src/events/command_interpreter.*` + `input_event.hpp`
-- HUD panels/sliders/buttons → `src/presentation/hud.*`; mouse-grab → `perturbation.*`
-- Stepping order / pause / reset policy → `src/session/session.*` + `clock.*`
+- Journal/replay event vocabulary → `src/events/command_interpreter.*` + `src/events/input_event.hpp`
+- HUD panels/sliders/buttons → `src/presentation/hud.*`; mouse-grab → `src/presentation/perturbation.*`
+- Stepping order / pause / reset policy → `src/session/session.*` + `src/session/clock.*`
 - Build/CI/format → `CMakeLists.txt`, `Makefile`, `.github/workflows/ci.yml`, `.clang-format`
 
 ## src/control/
@@ -81,3 +81,4 @@ C++20 MuJoCo hexapod robotics playground (macOS arm64): MJCF XML body, hand-writ
 - `.github/workflows/ci.yml` — format check + scenario gates on macOS runners.
 - `.clang-format` — code style. `.gitignore` — ignores `*.md` except README, DOMAIN-MODELLING, and this map (tracked).
 - `README.md` — setup/build/controls. `DOMAIN-MODELLING.md` — domain map, ubiquitous language, event rules; read before design changes.
+- `APP_MAP.md` — this navigation index; maintain via the `app-map-audit` / `app-map-update` skills.
