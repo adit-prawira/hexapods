@@ -11,10 +11,19 @@ void TerrainSwitch::select(const std::string& modelPath) {
 
   const uint64_t fingerprint = Journal::modelFingerprint(modelPath);
 
+  // Build and validate the replacement before touching the active world: a
+  // model that fails to load or bind throws here, leaving the active epoch
+  // untouched (rollback). The scene is loaded once, then adopted by swap.
   World replacementWorld(modelPath);
   Control replacementControl(replacementWorld);
 
-  world_.loadTerrain(modelPath);
+  const bool actuationWasEnabled = world_.isActuationEnabled();
+  world_.swap(replacementWorld);
+  if (actuationWasEnabled)
+    world_.enableActuation();
+  else
+    world_.disabledActuation();
+
   control_.resetForNewModel();
   clock_.startEpoch();
 
